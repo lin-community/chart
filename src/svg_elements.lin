@@ -1,0 +1,352 @@
+//! High-precision vector SVG backend for `chart`.
+
+import core.math
+
+/// Escapes XML special characters (`&`, `<`, `>`, `"`, `'`) and strips NUL bytes.
+pub fun EscapeXml(s: String) -> String {
+	let sb = StringBuilder.New()
+	let bytes = s.Bytes()
+	var i: I64 = 0
+	let n = bytes.Len()
+	for i < n {
+		let b = bytes[i]
+		if b == 0 as U8 {
+			i += 1
+			continue
+		}
+		if b == b'&' {
+			sb.Append("&amp;")
+		} else if b == b'<' {
+			sb.Append("&lt;")
+		} else if b == b'>' {
+			sb.Append("&gt;")
+		} else if b == b'"' {
+			sb.Append("&quot;")
+		} else if b == b'\'' {
+			sb.Append("&#39;")
+		} else {
+			sb.AppendByte(b)
+		}
+		i += 1
+	}
+	sb.Build()
+}
+
+fun AppendSvgText(sb: StringBuilder, x: F64, y: F64, text: String, fill: String, size: I64, weight: String, anchor: String) {
+	sb.Append("<text x=\"")
+	AppendCoord(sb, x)
+	sb.Append("\" y=\"")
+	AppendCoord(sb, y)
+	sb.Append("\" fill=\"")
+	sb.Append(fill)
+	sb.Append("\" font-size=\"")
+	sb.Append(size.ToString())
+	if weight.Len() > 0 {
+		sb.Append("\" font-weight=\"")
+		sb.Append(weight)
+	}
+	if anchor.Len() > 0 {
+		sb.Append("\" text-anchor=\"")
+		sb.Append(anchor)
+	}
+	sb.Append("\">")
+	sb.Append(EscapeXml(text))
+	sb.Append("</text>\n")
+}
+
+/// Emits a vertical bar SVG path with rounded top corners (or bottom corners for negative bars).
+fun AppendRoundedBarPath(sb: StringBuilder, x: F64, baseY: F64, w: F64, valY: F64, radius: F64, fill: String) {
+	let top = if valY < baseY { valY } else { baseY }
+	let bottom = if valY < baseY { baseY } else { valY }
+	let h = bottom - top
+	if w <= 0.0 || h <= 0.1 { return }
+	let r = math.Min(radius, math.Min(w * 0.5, h))
+	let x2 = x + w
+	sb.Append("<path d=\"")
+	if valY <= baseY {
+		// Positive bar: rounded top-left & top-right, flat bottom on baseline.
+		sb.Append("M ")
+		AppendCoord(sb, x)
+		sb.Append(" ")
+		AppendCoord(sb, bottom)
+		sb.Append(" L ")
+		AppendCoord(sb, x)
+		sb.Append(" ")
+		AppendCoord(sb, top + r)
+		sb.Append(" Q ")
+		AppendCoord(sb, x)
+		sb.Append(" ")
+		AppendCoord(sb, top)
+		sb.Append(" ")
+		AppendCoord(sb, x + r)
+		sb.Append(" ")
+		AppendCoord(sb, top)
+		sb.Append(" L ")
+		AppendCoord(sb, x2 - r)
+		sb.Append(" ")
+		AppendCoord(sb, top)
+		sb.Append(" Q ")
+		AppendCoord(sb, x2)
+		sb.Append(" ")
+		AppendCoord(sb, top)
+		sb.Append(" ")
+		AppendCoord(sb, x2)
+		sb.Append(" ")
+		AppendCoord(sb, top + r)
+		sb.Append(" L ")
+		AppendCoord(sb, x2)
+		sb.Append(" ")
+		AppendCoord(sb, bottom)
+		sb.Append(" Z")
+	} else {
+		// Negative bar: flat top on baseline, rounded bottom-left & bottom-right.
+		sb.Append("M ")
+		AppendCoord(sb, x)
+		sb.Append(" ")
+		AppendCoord(sb, top)
+		sb.Append(" L ")
+		AppendCoord(sb, x2)
+		sb.Append(" ")
+		AppendCoord(sb, top)
+		sb.Append(" L ")
+		AppendCoord(sb, x2)
+		sb.Append(" ")
+		AppendCoord(sb, bottom - r)
+		sb.Append(" Q ")
+		AppendCoord(sb, x2)
+		sb.Append(" ")
+		AppendCoord(sb, bottom)
+		sb.Append(" ")
+		AppendCoord(sb, x2 - r)
+		sb.Append(" ")
+		AppendCoord(sb, bottom)
+		sb.Append(" L ")
+		AppendCoord(sb, x + r)
+		sb.Append(" ")
+		AppendCoord(sb, bottom)
+		sb.Append(" Q ")
+		AppendCoord(sb, x)
+		sb.Append(" ")
+		AppendCoord(sb, bottom)
+		sb.Append(" ")
+		AppendCoord(sb, x)
+		sb.Append(" ")
+		AppendCoord(sb, bottom - r)
+		sb.Append(" Z")
+	}
+	sb.Append("\" fill=\"")
+	sb.Append(fill)
+	sb.Append("\"/>\n")
+}
+
+fun AppendSvgDefs(sb: StringBuilder, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout) {
+	sb.Append("<defs>\n")
+	sb.Append("<clipPath id=\"plot-clip\"><rect x=\"")
+	sb.Append(layout.plotX.ToString())
+	sb.Append("\" y=\"")
+	sb.Append(layout.plotY.ToString())
+	sb.Append("\" width=\"")
+	sb.Append(layout.plotW.ToString())
+	sb.Append("\" height=\"")
+	sb.Append(layout.plotH.ToString())
+	sb.Append("\"/></clipPath>\n")
+	match spec.kind {
+		.Area => {
+			var i: I64 = 0
+			for i < spec.series.Len() {
+				let hex = ResolveSeriesHex(tokens, spec.series[i], i)
+				let topOp = if tokens.isDark { "0.34" } else { "0.28" }
+				sb.Append("<linearGradient id=\"area-grad-")
+				sb.Append(i.ToString())
+				sb.Append("\" x1=\"0\" y1=\"0\" x2=\"0\" y2=\"1\">")
+				sb.Append("<stop offset=\"0%\" stop-color=\"")
+				sb.Append(hex)
+				sb.Append("\" stop-opacity=\"")
+				sb.Append(topOp)
+				sb.Append("\"/><stop offset=\"100%\" stop-color=\"")
+				sb.Append(hex)
+				sb.Append("\" stop-opacity=\"0.02\"/></linearGradient>\n")
+				i += 1
+			}
+		}
+		_ => {}
+	}
+	sb.Append("</defs>\n")
+}
+
+fun AppendSvgHeader(sb: StringBuilder, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout) {
+	sb.Append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+	sb.Append("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"")
+	sb.Append(spec.width.ToString())
+	sb.Append("\" height=\"")
+	sb.Append(spec.height.ToString())
+	sb.Append("\" viewBox=\"0 0 ")
+	sb.Append(spec.width.ToString())
+	sb.Append(" ")
+	sb.Append(spec.height.ToString())
+	sb.Append("\" font-family=\"-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC', 'Helvetica Neue', Arial, sans-serif\">\n")
+	AppendSvgDefs(sb, spec, tokens, layout)
+	// Outer page background
+	sb.Append("<rect width=\"")
+	sb.Append(spec.width.ToString())
+	sb.Append("\" height=\"")
+	sb.Append(spec.height.ToString())
+	sb.Append("\" fill=\"")
+	sb.Append(tokens.bgHex)
+	sb.Append("\"/>\n")
+	// Soft editorial card surface with 10px rounded corners and subtle 1px border
+	sb.Append("<rect x=\"")
+	sb.Append(layout.cardX.ToString())
+	sb.Append("\" y=\"")
+	sb.Append(layout.cardY.ToString())
+	sb.Append("\" width=\"")
+	sb.Append(layout.cardW.ToString())
+	sb.Append("\" height=\"")
+	sb.Append(layout.cardH.ToString())
+	sb.Append("\" rx=\"10\" fill=\"")
+	sb.Append(tokens.surfaceHex)
+	sb.Append("\" stroke=\"")
+	sb.Append(tokens.borderHex)
+	sb.Append("\" stroke-width=\"1\"/>\n")
+
+	if layout.hasTitle {
+		AppendSvgText(sb, (layout.cardX + 24) as F64, layout.titleY as F64, spec.title, tokens.textHex, 18, "600", "start")
+	}
+	if layout.hasSubtitle {
+		AppendSvgText(sb, (layout.cardX + 24) as F64, layout.subtitleY as F64, spec.subtitle, tokens.mutedHex, 12, "400", "start")
+	}
+}
+
+fun AppendSvgTopLegend(sb: StringBuilder, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout) {
+	if !layout.hasLegend { return }
+	var curX = layout.cardX + 24
+	var curY = layout.legendY
+	let maxX = layout.cardX + layout.cardW - 24
+	var i: I64 = 0
+	for i < spec.series.Len() {
+		let s = spec.series[i]
+		let hex = ResolveSeriesHex(tokens, s, i)
+		let label = if s.name.Len() > 0 { s.name } else { "Series " + (i + 1).ToString() }
+		let itemW = 18 + EstimateTextWidthPx(label, 12.0) + 18
+		if curX > layout.cardX + 24 && curX + itemW > maxX {
+			curX = layout.cardX + 24
+			curY += 20
+		}
+		sb.Append("<rect x=\"")
+		sb.Append(curX.ToString())
+		sb.Append("\" y=\"")
+		sb.Append((curY - 9).ToString())
+		sb.Append("\" width=\"12\" height=\"12\" rx=\"3\" fill=\"")
+		sb.Append(hex)
+		sb.Append("\"/>\n")
+		AppendSvgText(sb, (curX + 18) as F64, (curY + 1) as F64, label, tokens.mutedHex, 12, "500", "start")
+		curX += itemW
+		i += 1
+	}
+}
+
+fun MapYToSvg(v: F64, yScale: NiceScaleResult, layout: ChartLayout) -> F64 {
+	let span = yScale.max - yScale.min
+	if !IsFinite(span) || span <= 0.0 {
+		return layout.plotY as F64 + layout.plotH as F64 * 0.5
+	}
+	let t = (v - yScale.min) / span
+	(layout.plotY + layout.plotH) as F64 - t * layout.plotH as F64
+}
+
+fun MapXToSvg(v: F64, xScale: NiceScaleResult, layout: ChartLayout) -> F64 {
+	let span = xScale.max - xScale.min
+	if !IsFinite(span) || span <= 0.0 {
+		return layout.plotX as F64 + layout.plotW as F64 * 0.5
+	}
+	let t = (v - xScale.min) / span
+	layout.plotX as F64 + t * layout.plotW as F64
+}
+
+fun AppendSvgGridAndAxes(sb: StringBuilder, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout, yScale: NiceScaleResult) {
+	// Horizontal subtle dashed gridlines (no heavy outer box)
+	var i: I64 = 0
+	for i < yScale.ticks.Len() {
+		let tick = yScale.ticks[i]
+		let py = MapYToSvg(tick, yScale, layout)
+		let isBottom = i == 0
+		if spec.showGrid && !isBottom {
+			sb.Append("<line x1=\"")
+			sb.Append(layout.plotX.ToString())
+			sb.Append("\" y1=\"")
+			AppendCoord(sb, py)
+			sb.Append("\" x2=\"")
+			sb.Append((layout.plotX + layout.plotW).ToString())
+			sb.Append("\" y2=\"")
+			AppendCoord(sb, py)
+			sb.Append("\" stroke=\"")
+			sb.Append(tokens.gridHex)
+			sb.Append("\" stroke-width=\"1\" stroke-dasharray=\"4 4\"/>\n")
+		}
+		AppendSvgText(sb, (layout.plotX - 10) as F64, py + 4.0, FormatTick(tick, yScale.step), tokens.mutedHex, 11, "400", "end")
+		i += 1
+	}
+	// Baseline X axis
+	let baseY = (layout.plotY + layout.plotH) as F64
+	sb.Append("<line x1=\"")
+	sb.Append(layout.plotX.ToString())
+	sb.Append("\" y1=\"")
+	AppendCoord(sb, baseY)
+	sb.Append("\" x2=\"")
+	sb.Append((layout.plotX + layout.plotW).ToString())
+	sb.Append("\" y2=\"")
+	AppendCoord(sb, baseY)
+	sb.Append("\" stroke=\"")
+	sb.Append(tokens.axisHex)
+	sb.Append("\" stroke-width=\"1\"/>\n")
+
+	if layout.hasXLabel {
+		let cx = (layout.plotX + layout.plotW / 2) as F64
+		AppendSvgText(sb, cx, layout.xLabelY as F64, spec.xLabel, tokens.mutedHex, 12, "500", "middle")
+	}
+	if layout.hasYLabel {
+		let cy = (layout.plotY + layout.plotH / 2) as F64
+		sb.Append("<text x=\"")
+		sb.Append(layout.yLabelX.ToString())
+		sb.Append("\" y=\"")
+		AppendCoord(sb, cy)
+		sb.Append("\" fill=\"")
+		sb.Append(tokens.mutedHex)
+		sb.Append("\" font-size=\"12\" font-weight=\"500\" text-anchor=\"middle\" transform=\"rotate(-90 ")
+		sb.Append(layout.yLabelX.ToString())
+		sb.Append(" ")
+		AppendCoord(sb, cy)
+		sb.Append(")\">")
+		sb.Append(EscapeXml(spec.yLabel))
+		sb.Append("</text>\n")
+	}
+}
+
+fun AppendSvgCategoryTicks(sb: StringBuilder, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout, count: I64, centered: Bool) {
+	if count <= 0 { return }
+	var maxLabelPx: I64 = 20
+	let sampleCap = MinI64(count, 64)
+	var k: I64 = 0
+	for k < sampleCap {
+		let lw = EstimateTextWidthPx(CategoryLabelAt(spec, k), 11.0)
+		if lw > maxLabelPx {
+			maxLabelPx = lw
+		}
+		k += 1
+	}
+	let stride = ComputeLabelStride(count, layout.plotW, maxLabelPx)
+	var i: I64 = 0
+	for i < count {
+		if i % stride == 0 || i == count - 1 && count > 1 && i % stride > stride / 2 {
+			let tx = if centered {
+				layout.plotX as F64 + (i as F64 + 0.5) * layout.plotW as F64 / count as F64
+			} else if count <= 1 {
+				layout.plotX as F64 + layout.plotW as F64 * 0.5
+			} else {
+				layout.plotX as F64 + i as F64 * layout.plotW as F64 / (count - 1) as F64
+			}
+			AppendSvgText(sb, tx, layout.xTickY as F64, CategoryLabelAt(spec, i), tokens.mutedHex, 11, "400", "middle")
+		}
+		i += 1
+	}
+}

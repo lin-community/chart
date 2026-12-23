@@ -1,0 +1,456 @@
+//! Nice-Number scaling, validation, bounds computation, layout geometry, and number formatting.
+
+import core.math
+
+/// Output of `NiceScale`: rounded axis bounds, uniform step, and tick values.
+pub struct NiceScaleResult {
+	pub min: F64
+	pub max: F64
+	pub step: F64
+	pub ticks: List[F64]
+}
+
+/// Shared layout geometry computed identically for SVG and PNG backends.
+struct ChartLayout {
+	width: I64
+	height: I64
+	cardX: I64
+	cardY: I64
+	cardW: I64
+	cardH: I64
+	plotX: I64
+	plotY: I64
+	plotW: I64
+	plotH: I64
+	titleY: I64
+	subtitleY: I64
+	legendY: I64
+	xTickY: I64
+	xLabelY: I64
+	yLabelX: I64
+	hasTitle: Bool
+	hasSubtitle: Bool
+	hasLegend: Bool
+	hasXLabel: Bool
+	hasYLabel: Bool
+}
+
+fun IsFinite(v: F64) -> Bool {
+	math.IsFinite(v)
+}
+
+fun ClampF64(v: F64, lo: F64, hi: F64) -> F64 {
+	if v < lo { return lo }
+	if v > hi { return hi }
+	v
+}
+
+fun ClampI64(v: I64, lo: I64, hi: I64) -> I64 {
+	if v < lo { return lo }
+	if v > hi { return hi }
+	v
+}
+
+fun RoundToI64(v: F64) -> I64 {
+	if !IsFinite(v) { return 0 }
+	if v >= 0.0 {
+		(v + 0.5) as I64
+	} else {
+		(v - 0.5) as I64
+	}
+}
+
+fun MinI64(a: I64, b: I64) -> I64 {
+	if a < b {
+		a
+	} else {
+		b
+	}
+}
+
+fun MaxI64(a: I64, b: I64) -> I64 {
+	if a > b {
+		a
+	} else {
+		b
+	}
+}
+
+/// Heckbert's "nice number" rounding to `{1, 2, 5, 10} * 10^exp`.
+fun NiceNum(rangeVal: F64, doRound: Bool) -> F64 {
+	if !IsFinite(rangeVal) || rangeVal <= 0.0 { return 1.0 }
+	let exp = math.Floor(math.Log10(rangeVal))
+	let frac = rangeVal / math.Pow(10.0, exp)
+	var niceFrac = 10.0
+	if doRound {
+		if frac < 1.5 {
+			niceFrac = 1.0
+		} else if frac < 3.0 {
+			niceFrac = 2.0
+		} else if frac < 7.0 {
+			niceFrac = 5.0
+		} else {
+			niceFrac = 10.0
+		}
+	} else {
+		if frac <= 1.0 {
+			niceFrac = 1.0
+		} else if frac <= 2.0 {
+			niceFrac = 2.0
+		} else if frac <= 5.0 {
+			niceFrac = 5.0
+		} else {
+			niceFrac = 10.0
+		}
+	}
+	niceFrac * math.Pow(10.0, exp)
+}
+
+/// Computes clean axis limits and evenly spaced tick values for `[dataMin, dataMax]`.
+///
+/// Safely handles NaN/Inf inputs, inverted ranges, all-zero ranges, and all-equal ranges
+/// so downstream renderers never divide by zero or loop indefinitely.
+pub fun NiceScale(dataMin: F64, dataMax: F64, maxTicks: I64) -> NiceScaleResult {
+	let targetTicks = if maxTicks < 2 {
+		2
+	} else if maxTicks > 20 {
+		20
+	} else {
+		maxTicks
+	}
+	var lo = dataMin
+	var hi = dataMax
+	if !IsFinite(lo) && !IsFinite(hi) {
+		lo = 0.0
+		hi = 1.0
+	} else if !IsFinite(lo) {
+		lo = hi
+	} else if !IsFinite(hi) {
+		hi = lo
+	}
+	if lo > hi {
+		let tmp = lo
+		lo = hi
+		hi = tmp
+	}
+	var span = hi - lo
+	if !IsFinite(span) || span <= 0.0 {
+		if lo == 0.0 {
+			lo = 0.0
+			hi = 1.0
+		} else {
+			let pad = math.Abs(lo) * 0.2
+			let delta = if pad > 0.0 && IsFinite(pad) { pad } else { 1.0 }
+			lo = lo - delta
+			hi = hi + delta
+		}
+		span = hi - lo
+	}
+	let niceRange = NiceNum(span, false)
+	var step = NiceNum(niceRange / (targetTicks - 1) as F64, true)
+	if !IsFinite(step) || step <= 0.0 {
+		step = 1.0
+	}
+	var niceMin = math.Floor(lo / step) * step
+	var niceMax = math.Ceil(hi / step) * step
+	if !IsFinite(niceMin) || !IsFinite(niceMax) || niceMax <= niceMin {
+		niceMin = lo
+		niceMax = lo + step
+	}
+	let eps = step * 0.0001
+	var ticks: List[F64] = []
+	var v = niceMin
+	var guard: I64 = 0
+	for v <= niceMax + eps && guard < 32 {
+		let cleaned = if math.Abs(v) < eps { 0.0 } else { v }
+		ticks.Push(cleaned)
+		v = niceMin + (guard + 1) as F64 * step
+		guard += 1
+	}
+	if ticks.Len() < 2 {
+		ticks = [niceMin, niceMax]
+	}
+	NiceScaleResult{
+		min: niceMin
+		max: niceMax
+		step: step
+		ticks: ticks
+	}
+}
+
+/// Validates `spec` against `spec.limits` and checks series/data integrity before allocating.
+pub fun ValidateSpec(spec: ChartSpec) -> Unit ! ChartError {
+	try spec.limits.Validate()
+	if spec.width <= 0 || spec.height <= 0 {
+		return .Err(ChartError.New(.InvalidConfig, "chart: width and height must be > 0"))
+	}
+	if spec.width > spec.limits.maxWidth {
+		return .Err(ChartError.New(.LimitExceeded, "chart: width exceeds maxWidth limit"))
+	}
+	if spec.height > spec.limits.maxHeight {
+		return .Err(ChartError.New(.LimitExceeded, "chart: height exceeds maxHeight limit"))
+	}
+	if spec.series.Len() == 0 {
+		return .Err(ChartError.New(.EmptyData, "chart: at least one series is required"))
+	}
+	if spec.series.Len() > spec.limits.maxSeries {
+		return .Err(ChartError.New(.LimitExceeded, "chart: series count exceeds maxSeries limit"))
+	}
+	var totalPoints: I64 = 0
+	var i: I64 = 0
+	for i < spec.series.Len() {
+		let s = spec.series[i]
+		let n = s.values.Len()
+		if n > spec.limits.maxPoints - totalPoints {
+			return .Err(ChartError.New(.LimitExceeded, "chart: total point count exceeds maxPoints limit"))
+		}
+		totalPoints += n
+		if s.xValues.Len() > 0 && s.xValues.Len() != n {
+			return .Err(ChartError.New(.InvalidConfig, "chart: series xValues length must match values length"))
+		}
+		if s.color.Len() > 0 && !IsValidHexColor(s.color) {
+			return .Err(ChartError.New(.InvalidConfig, "chart: invalid hex color in series"))
+		}
+		i += 1
+	}
+	if totalPoints == 0 {
+		return .Err(ChartError.New(.EmptyData, "chart: series contain no data points"))
+	}
+	.Ok(.())
+}
+
+/// Computes `(minY, maxY, hasFinite)` across all series; anchors baseline at 0 for Bar/Area.
+fun ComputeYBounds(spec: ChartSpec) -> struct(F64, F64, Bool) {
+	var found = false
+	var minV = 0.0
+	var maxV = 0.0
+	var i: I64 = 0
+	for i < spec.series.Len() {
+		let vals = spec.series[i].values
+		var j: I64 = 0
+		for j < vals.Len() {
+			let v = vals[j]
+			if IsFinite(v) {
+				if !found {
+					minV = v
+					maxV = v
+					found = true
+				} else {
+					if v < minV {
+						minV = v
+					}
+					if v > maxV {
+						maxV = v
+					}
+				}
+			}
+			j += 1
+		}
+		i += 1
+	}
+	if !found { return .(0.0, 1.0, false) }
+	match spec.kind {
+		.Bar => {
+			if minV > 0.0 {
+				minV = 0.0
+			}
+			if maxV < 0.0 {
+				maxV = 0.0
+			}
+		}
+		.Area => {
+			if minV > 0.0 {
+				minV = 0.0
+			}
+			if maxV < 0.0 {
+				maxV = 0.0
+			}
+		}
+		_ => {}
+	}
+	.(minV, maxV, true)
+}
+
+/// Computes `(minX, maxX, hasFinite)` for Scatter plots.
+fun ComputeXBounds(spec: ChartSpec) -> struct(F64, F64, Bool) {
+	var found = false
+	var minX = 0.0
+	var maxX = 0.0
+	var i: I64 = 0
+	for i < spec.series.Len() {
+		let s = spec.series[i]
+		let hasExplicit = s.xValues.Len() == s.values.Len() && s.values.Len() > 0
+		var j: I64 = 0
+		for j < s.values.Len() {
+			let y = s.values[j]
+			let x = if hasExplicit { s.xValues[j] } else { j as F64 }
+			if IsFinite(x) && IsFinite(y) {
+				if !found {
+					minX = x
+					maxX = x
+					found = true
+				} else {
+					if x < minX {
+						minX = x
+					}
+					if x > maxX {
+						maxX = x
+					}
+				}
+			}
+			j += 1
+		}
+		i += 1
+	}
+	if !found { return .(0.0, 1.0, false) }
+	.(minX, maxX, true)
+}
+
+fun MaxSeriesLen(spec: ChartSpec) -> I64 {
+	var m: I64 = 0
+	var i: I64 = 0
+	for i < spec.series.Len() {
+		let n = spec.series[i].values.Len()
+		if n > m {
+			m = n
+		}
+		i += 1
+	}
+	m
+}
+
+/// Sums positive finite values for a pie chart; returns `0.0` if none are positive.
+fun ComputePieTotal(s: Series) -> F64 {
+	var total = 0.0
+	var i: I64 = 0
+	for i < s.values.Len() {
+		let v = s.values[i]
+		if IsFinite(v) && v > 0.0 {
+			total += v
+		}
+		i += 1
+	}
+	if !IsFinite(total) || total <= 0.0 { return 0.0 }
+	total
+}
+
+/// Computes generous chart layout geometry so titles, legends, and labels never clip.
+fun ComputeLayout(spec: ChartSpec, yTicks: List[F64], yStep: F64) -> ChartLayout {
+	let w = spec.width
+	let h = spec.height
+	let hasTitle = spec.title.Len() > 0
+	let hasSubtitle = spec.subtitle.Len() > 0
+	let hasXLabel = spec.xLabel.Len() > 0
+	let hasYLabel = spec.yLabel.Len() > 0
+	let isPie = match spec.kind {
+		.Pie => true
+		_ => false
+	}
+	let hasLegend = spec.showLegend && (spec.series.Len() > 1 || isPie || spec.series.Len() == 1 && spec.series[0].name.Len() > 0)
+	let outerPad = if w < 300 || h < 200 { 8 } else { 16 }
+	let cardX = outerPad
+	let cardY = outerPad
+	let cardW = MaxI64(1, w - outerPad * 2)
+	let cardH = MaxI64(1, h - outerPad * 2)
+
+	var topOffset: I64 = 24
+	var titleY: I64 = 0
+	if hasTitle {
+		titleY = cardY + topOffset + 14
+		topOffset += 30
+	}
+	var subtitleY: I64 = 0
+	if hasSubtitle {
+		subtitleY = cardY + topOffset + 8
+		topOffset += 22
+	}
+	if hasTitle || hasSubtitle {
+		topOffset += 8
+	}
+
+	var legendHeight: I64 = 0
+	var legendY: I64 = 0
+	if hasLegend && !isPie {
+		let legendCount = spec.series.Len()
+		let rows = if legendCount <= 4 { 1 } else { 2 }
+		legendHeight = rows * 22 + 8
+		legendY = cardY + topOffset + 12
+		topOffset += legendHeight
+	}
+
+	let maxTickChars = ComputeMaxTickLabelWidth(yTicks, yStep)
+	let leftYExtra = if hasYLabel { 24 } else { 0 }
+	let rawLeftPad = if isPie { 28 } else { MaxI64(54, maxTickChars + 26 + leftYExtra) }
+	let leftPad = MinI64(rawLeftPad, MaxI64(16, cardW / 3))
+	let rightPad = if isPie { 28 } else { 28 }
+	var bottomPad: I64 = if isPie { 24 } else { 38 }
+	if hasXLabel && !isPie {
+		bottomPad += 22
+	}
+	if hasTitle || hasSubtitle {
+		topOffset += 4
+	}
+	let topPad = MinI64(topOffset, MaxI64(12, cardH / 2))
+	let plotX = cardX + leftPad
+	let plotY = cardY + topPad
+	let plotW = MaxI64(1, cardW - leftPad - rightPad)
+	let plotH = MaxI64(1, cardH - topPad - bottomPad)
+	let xTickY = plotY + plotH + 20
+	let xLabelY = plotY + plotH + 44
+	let yLabelX = cardX + 20
+
+	ChartLayout{
+		width: w
+		height: h
+		cardX: cardX
+		cardY: cardY
+		cardW: cardW
+		cardH: cardH
+		plotX: plotX
+		plotY: plotY
+		plotW: plotW
+		plotH: plotH
+		titleY: titleY
+		subtitleY: subtitleY
+		legendY: legendY
+		xTickY: xTickY
+		xLabelY: xLabelY
+		yLabelX: yLabelX
+		hasTitle: hasTitle
+		hasSubtitle: hasSubtitle
+		hasLegend: hasLegend
+		hasXLabel: hasXLabel
+		hasYLabel: hasYLabel
+	}
+}
+
+fun ComputeMaxTickLabelWidth(ticks: List[F64], step: F64) -> I64 {
+	var maxW: I64 = 24
+	var i: I64 = 0
+	for i < ticks.Len() {
+		let label = FormatTick(ticks[i], step)
+		let lw = EstimateTextWidthPx(label, 12.0)
+		if lw > maxW {
+			maxW = lw
+		}
+		i += 1
+	}
+	maxW
+}
+
+fun CategoryLabelAt(spec: ChartSpec, idx: I64) -> String {
+	if idx >= 0 && idx < spec.labels.Len() {
+		spec.labels[idx]
+	} else {
+		(idx + 1).ToString()
+	}
+}
+
+/// Computes label stride so X-axis labels never crowd or overlap.
+fun ComputeLabelStride(count: I64, plotW: I64, avgLabelPx: I64) -> I64 {
+	if count <= 1 { return 1 }
+	let cellW = MaxI64(18, avgLabelPx + 14)
+	let maxLabels = MaxI64(2, plotW / cellW)
+	if count <= maxLabels { return 1 }
+	(count + maxLabels - 1) / maxLabels
+}

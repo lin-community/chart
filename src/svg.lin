@@ -1,0 +1,346 @@
+//! High-precision vector SVG backend for `chart`.
+
+import core.math
+
+fun RenderSvgLineOrArea(sb: StringBuilder, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout, yScale: NiceScaleResult, fillArea: Bool) {
+	let maxPts = MaxSeriesLen(spec)
+	let drawMarkers = maxPts <= 48
+	let zeroY = ClampF64(MapYToSvg(0.0, yScale, layout), layout.plotY as F64, (layout.plotY + layout.plotH) as F64)
+
+	sb.Append("<g clip-path=\"url(#plot-clip)\">\n")
+	var si: I64 = 0
+	for si < spec.series.Len() {
+		let s = spec.series[si]
+		let hex = ResolveSeriesHex(tokens, s, si)
+		let n = s.values.Len()
+		if n == 0 {
+			si += 1
+			continue
+		}
+		if fillArea {
+			// Emit separate closed gradient subpaths split at non-finite gaps.
+			var runStart: I64 = -1
+			var j: I64 = 0
+			for j <= n {
+				let isEnd = j == n
+				let ok = if isEnd { false } else { IsFinite(s.values[j]) }
+				if ok && runStart < 0 {
+					runStart = j
+				} else if !ok && runStart >= 0 {
+					let runEnd = j - 1
+					if runEnd >= runStart {
+						let xStart = if maxPts <= 1 { layout.plotX as F64 + layout.plotW as F64 * 0.5 } else { layout.plotX as F64 + runStart as F64 * layout.plotW as F64 / (maxPts - 1) as F64 }
+						let xEnd = if maxPts <= 1 { xStart } else { layout.plotX as F64 + runEnd as F64 * layout.plotW as F64 / (maxPts - 1) as F64 }
+						sb.Append("<path d=\"M ")
+						AppendCoord(sb, xStart)
+						sb.Append(" ")
+						AppendCoord(sb, zeroY)
+						var p = runStart
+						for p <= runEnd {
+							let px = if maxPts <= 1 { xStart } else { layout.plotX as F64 + p as F64 * layout.plotW as F64 / (maxPts - 1) as F64 }
+							let py = MapYToSvg(s.values[p], yScale, layout)
+							sb.Append(" L ")
+							AppendCoord(sb, px)
+							sb.Append(" ")
+							AppendCoord(sb, py)
+							p += 1
+						}
+						sb.Append(" L ")
+						AppendCoord(sb, xEnd)
+						sb.Append(" ")
+						AppendCoord(sb, zeroY)
+						sb.Append(" Z\" fill=\"url(#area-grad-")
+						sb.Append(si.ToString())
+						sb.Append(")\"/>\n")
+					}
+					runStart = -1
+				}
+				j += 1
+			}
+		}
+
+		// Stroke path (breaks cleanly at NaN/Inf)
+		sb.Append("<path d=\"")
+		var penDown = false
+		var hasAny = false
+		var k: I64 = 0
+		for k < n {
+			let v = s.values[k]
+			if !IsFinite(v) {
+				penDown = false
+				k += 1
+				continue
+			}
+			let px = if maxPts <= 1 { layout.plotX as F64 + layout.plotW as F64 * 0.5 } else { layout.plotX as F64 + k as F64 * layout.plotW as F64 / (maxPts - 1) as F64 }
+			let py = MapYToSvg(v, yScale, layout)
+			if !penDown {
+				if hasAny {
+					sb.Append(" ")
+				}
+				sb.Append("M ")
+				penDown = true
+			} else {
+				sb.Append(" L ")
+			}
+			AppendCoord(sb, px)
+			sb.Append(" ")
+			AppendCoord(sb, py)
+			hasAny = true
+			k += 1
+		}
+		sb.Append("\" fill=\"none\" stroke=\"")
+		sb.Append(hex)
+		sb.Append("\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>\n")
+
+		if drawMarkers {
+			var m: I64 = 0
+			for m < n {
+				let v = s.values[m]
+				if IsFinite(v) {
+					let px = if maxPts <= 1 { layout.plotX as F64 + layout.plotW as F64 * 0.5 } else { layout.plotX as F64 + m as F64 * layout.plotW as F64 / (maxPts - 1) as F64 }
+					let py = MapYToSvg(v, yScale, layout)
+					sb.Append("<circle cx=\"")
+					AppendCoord(sb, px)
+					sb.Append("\" cy=\"")
+					AppendCoord(sb, py)
+					sb.Append("\" r=\"3.5\" fill=\"")
+					sb.Append(hex)
+					sb.Append("\" stroke=\"")
+					sb.Append(tokens.surfaceHex)
+					sb.Append("\" stroke-width=\"1.5\"/>\n")
+				}
+				m += 1
+			}
+		}
+		si += 1
+	}
+	sb.Append("</g>\n")
+	AppendSvgCategoryTicks(sb, spec, tokens, layout, maxPts, false)
+}
+
+fun RenderSvgBars(sb: StringBuilder, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout, yScale: NiceScaleResult) {
+	let catCount = MaxSeriesLen(spec)
+	let seriesCount = spec.series.Len()
+	if catCount <= 0 || seriesCount <= 0 { return }
+	let groupW = layout.plotW as F64 / catCount as F64
+	let innerGroupW = groupW * 0.72
+	let barGap = if seriesCount > 1 { 3.0 } else { 0.0 }
+	let rawBarW = (innerGroupW - barGap * (seriesCount - 1) as F64) / seriesCount as F64
+	let barW = math.Max(1.0, rawBarW)
+	let totalGroupUsed = barW * seriesCount as F64 + barGap * (seriesCount - 1) as F64
+	let zeroY = ClampF64(MapYToSvg(0.0, yScale, layout), layout.plotY as F64, (layout.plotY + layout.plotH) as F64)
+
+	sb.Append("<g clip-path=\"url(#plot-clip)\">\n")
+	var ci: I64 = 0
+	for ci < catCount {
+		let groupLeft = layout.plotX as F64 + ci as F64 * groupW + (groupW - totalGroupUsed) * 0.5
+		var si: I64 = 0
+		for si < seriesCount {
+			let s = spec.series[si]
+			if ci < s.values.Len() {
+				let v = s.values[ci]
+				if IsFinite(v) {
+					let bx = groupLeft + si as F64 * (barW + barGap)
+					let valY = MapYToSvg(v, yScale, layout)
+					let hex = ResolveSeriesHex(tokens, s, si)
+					AppendRoundedBarPath(sb, bx, zeroY, barW, valY, 4.0, hex)
+				}
+			}
+			si += 1
+		}
+		ci += 1
+	}
+	sb.Append("</g>\n")
+	AppendSvgCategoryTicks(sb, spec, tokens, layout, catCount, true)
+}
+
+fun RenderSvgScatter(sb: StringBuilder, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout, yScale: NiceScaleResult, xScale: NiceScaleResult) {
+	// X ticks
+	var ti: I64 = 0
+	for ti < xScale.ticks.Len() {
+		let tick = xScale.ticks[ti]
+		let px = MapXToSvg(tick, xScale, layout)
+		AppendSvgText(sb, px, layout.xTickY as F64, FormatTick(tick, xScale.step), tokens.mutedHex, 11, "400", "middle")
+		ti += 1
+	}
+	sb.Append("<g clip-path=\"url(#plot-clip)\">\n")
+	var si: I64 = 0
+	for si < spec.series.Len() {
+		let s = spec.series[si]
+		let hex = ResolveSeriesHex(tokens, s, si)
+		let hasExplicit = s.xValues.Len() == s.values.Len() && s.values.Len() > 0
+		var j: I64 = 0
+		for j < s.values.Len() {
+			let y = s.values[j]
+			let x = if hasExplicit { s.xValues[j] } else { j as F64 }
+			if IsFinite(x) && IsFinite(y) {
+				let px = MapXToSvg(x, xScale, layout)
+				let py = MapYToSvg(y, yScale, layout)
+				sb.Append("<circle cx=\"")
+				AppendCoord(sb, px)
+				sb.Append("\" cy=\"")
+				AppendCoord(sb, py)
+				sb.Append("\" r=\"4.5\" fill=\"")
+				sb.Append(hex)
+				sb.Append("\" fill-opacity=\"0.85\" stroke=\"")
+				sb.Append(tokens.surfaceHex)
+				sb.Append("\" stroke-width=\"1.2\"/>\n")
+			}
+			j += 1
+		}
+		si += 1
+	}
+	sb.Append("</g>\n")
+}
+
+fun RenderSvgPie(sb: StringBuilder, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout) {
+	let s = spec.series[0]
+	let total = ComputePieTotal(s)
+	let showSideLegend = layout.hasLegend && layout.cardW >= 360
+	let pieAreaW = if showSideLegend { layout.cardW as F64 * 0.58 } else { layout.plotW as F64 }
+	let cx = if showSideLegend { layout.cardX as F64 + pieAreaW * 0.5 } else { (layout.plotX + layout.plotW / 2) as F64 }
+	let cy = (layout.plotY + layout.plotH / 2) as F64
+	let r = math.Max(12.0, math.Min(pieAreaW * 0.40, layout.plotH as F64 * 0.44))
+
+	if total <= 0.0 {
+		sb.Append("<circle cx=\"")
+		AppendCoord(sb, cx)
+		sb.Append("\" cy=\"")
+		AppendCoord(sb, cy)
+		sb.Append("\" r=\"")
+		AppendCoord(sb, r)
+		sb.Append("\" fill=\"none\" stroke=\"")
+		sb.Append(tokens.gridHex)
+		sb.Append("\" stroke-width=\"3\" stroke-dasharray=\"6 6\"/>\n")
+		AppendSvgText(sb, cx, cy + 4.0, "No positive data", tokens.mutedHex, 13, "500", "middle")
+		return
+	}
+
+	var positiveCount: I64 = 0
+	var onlyIdx: I64 = 0
+	var i: I64 = 0
+	for i < s.values.Len() {
+		let v = s.values[i]
+		if IsFinite(v) && v > 0.0 {
+			positiveCount += 1
+			onlyIdx = i
+		}
+		i += 1
+	}
+
+	if positiveCount == 1 {
+		sb.Append("<circle cx=\"")
+		AppendCoord(sb, cx)
+		sb.Append("\" cy=\"")
+		AppendCoord(sb, cy)
+		sb.Append("\" r=\"")
+		AppendCoord(sb, r)
+		sb.Append("\" fill=\"")
+		sb.Append(PaletteHexAt(tokens, onlyIdx))
+		sb.Append("\"/>\n")
+	} else {
+		var angle = -math.HALF_PI
+		var idx: I64 = 0
+		for idx < s.values.Len() {
+			let v = s.values[idx]
+			if IsFinite(v) && v > 0.0 {
+				let sweep = v / total * math.TAU
+				let endAngle = angle + sweep
+				let x0 = cx + r * math.Cos(angle)
+				let y0 = cy + r * math.Sin(angle)
+				let x1 = cx + r * math.Cos(endAngle)
+				let y1 = cy + r * math.Sin(endAngle)
+				let largeArc = if sweep > math.PI { "1" } else { "0" }
+				sb.Append("<path d=\"M ")
+				AppendCoord(sb, cx)
+				sb.Append(" ")
+				AppendCoord(sb, cy)
+				sb.Append(" L ")
+				AppendCoord(sb, x0)
+				sb.Append(" ")
+				AppendCoord(sb, y0)
+				sb.Append(" A ")
+				AppendCoord(sb, r)
+				sb.Append(" ")
+				AppendCoord(sb, r)
+				sb.Append(" 0 ")
+				sb.Append(largeArc)
+				sb.Append(" 1 ")
+				AppendCoord(sb, x1)
+				sb.Append(" ")
+				AppendCoord(sb, y1)
+				sb.Append(" Z\" fill=\"")
+				sb.Append(PaletteHexAt(tokens, idx))
+				sb.Append("\" stroke=\"")
+				sb.Append(tokens.surfaceHex)
+				sb.Append("\" stroke-width=\"2\"/>\n")
+				angle = endAngle
+			}
+			idx += 1
+		}
+	}
+
+	if showSideLegend {
+		let legX = layout.cardX as F64 + pieAreaW + 16.0
+		let rowH = 24.0
+		let maxRows = MaxI64(1, (layout.plotH as F64 / rowH) as I64)
+		let count = MinI64(s.values.Len(), maxRows)
+		let startY = cy - count as F64 * rowH * 0.5 + 12.0
+		var li: I64 = 0
+		for li < count {
+			let v = s.values[li]
+			let ratio = if IsFinite(v) && v > 0.0 { v / total } else { 0.0 }
+			let ry = startY + li as F64 * rowH
+			sb.Append("<rect x=\"")
+			AppendCoord(sb, legX)
+			sb.Append("\" y=\"")
+			AppendCoord(sb, ry - 9.0)
+			sb.Append("\" width=\"12\" height=\"12\" rx=\"3\" fill=\"")
+			sb.Append(PaletteHexAt(tokens, li))
+			sb.Append("\"/>\n")
+			let itemLabel = CategoryLabelAt(spec, li) + "  " + FormatPercent(ratio)
+			AppendSvgText(sb, legX + 20.0, ry + 1.0, itemLabel, tokens.textHex, 12, "400", "start")
+			li += 1
+		}
+	}
+}
+
+/// Renders `spec` into a standalone, XML-escaped UTF-8 SVG document.
+pub fun RenderSvg(spec: ChartSpec) -> String ! ChartError {
+	try ValidateSpec(spec)
+	let tokens = GetThemeTokens(spec.theme)
+	let yBounds = ComputeYBounds(spec)
+	let yScale = NiceScale(yBounds.0, yBounds.1, 6)
+	let layout = ComputeLayout(spec, yScale.ticks, yScale.step)
+	let sb = StringBuilder.New()
+	AppendSvgHeader(sb, spec, tokens, layout)
+	match spec.kind {
+		.Pie => {
+			RenderSvgPie(sb, spec, tokens, layout)
+		}
+		.Line => {
+			AppendSvgTopLegend(sb, spec, tokens, layout)
+			AppendSvgGridAndAxes(sb, spec, tokens, layout, yScale)
+			RenderSvgLineOrArea(sb, spec, tokens, layout, yScale, false)
+		}
+		.Area => {
+			AppendSvgTopLegend(sb, spec, tokens, layout)
+			AppendSvgGridAndAxes(sb, spec, tokens, layout, yScale)
+			RenderSvgLineOrArea(sb, spec, tokens, layout, yScale, true)
+		}
+		.Bar => {
+			AppendSvgTopLegend(sb, spec, tokens, layout)
+			AppendSvgGridAndAxes(sb, spec, tokens, layout, yScale)
+			RenderSvgBars(sb, spec, tokens, layout, yScale)
+		}
+		.Scatter => {
+			let xBounds = ComputeXBounds(spec)
+			let xScale = NiceScale(xBounds.0, xBounds.1, 6)
+			AppendSvgTopLegend(sb, spec, tokens, layout)
+			AppendSvgGridAndAxes(sb, spec, tokens, layout, yScale)
+			RenderSvgScatter(sb, spec, tokens, layout, yScale, xScale)
+		}
+	}
+	sb.Append("</svg>\n")
+	.Ok(sb.Build())
+}

@@ -1,0 +1,134 @@
+@file:When(BuildTarget.IS_TEST)
+
+import core.math
+import grove.limits
+import std.testing
+
+fun MakeBenchSeries(count: I64, phase: F64) -> List[F64] {
+	let out = List[F64].WithCapacity(count)
+	var i: I64 = 0
+	for i < count {
+		out.Push(50.0 + 30.0 * math.Sin(i as F64 * 0.05 + phase) + 10.0 * math.Cos(i as F64 * 0.13))
+		i += 1
+	}
+	out
+}
+
+@Bench
+fun BenchSvgLine1k(b: ^testing.Bench) {
+	let s0 = MakeBenchSeries(1000, 0.0)
+	let s1 = MakeBenchSeries(1000, 1.1)
+	let specs: List[ChartSpec] = [ChartSpec{
+		kind: .Line
+		title: "Telemetry A"
+		series: [Series{ name: "Ch1"; values: s0 }]
+		width: 800
+		height: 400
+		theme: .LinCyan
+	}, ChartSpec{
+		kind: .Line
+		title: "Telemetry B"
+		series: [Series{ name: "Ch2"; values: s1 }]
+		width: 800
+		height: 400
+		theme: .MidnightDark
+	}]
+	let state: List[I64] = [0]
+	b.Iter(() => {
+		let spec = specs[state[0] & 1]
+		state[0] = state[0] + 1
+		match RenderSvg(spec) {
+			.Ok(svg) => b.Keep(svg.Len())
+			.Err(_) => {}
+		}
+	})
+}
+
+@Bench
+fun BenchPngBar12(b: ^testing.Bench) {
+	let emptyBytes: List[U8] = []
+	let fontBytes = match limits.ReadFileBounded(".lin/deps/font/testdata/NotoSans-Regular.ttf", limits.DEFAULT_MAX_BYTES) {
+		.Ok(bytes) => bytes
+		.Err(_) => emptyBytes
+	}
+	let fSlice = fontBytes.AsSlice()
+	let labels = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+	let specA = ChartSpec{
+		kind: .Bar
+		title: "Monthly Revenue"
+		labels: labels
+		series: [Series{
+			name: "2026"
+			values: [42.0, 58.0, 51.0, 67.0, 74.0, 82.0, 79.0, 91.0, 88.0, 96.0, 104.0, 118.0]
+		}]
+		width: 640
+		height: 360
+		theme: .LinCyan
+	}
+	let specB = ChartSpec{
+		kind: .Bar
+		title: "Monthly Cost"
+		labels: labels
+		series: [Series{
+			name: "2026"
+			values: [30.0, 35.0, 33.0, 41.0, 45.0, 49.0, 46.0, 52.0, 50.0, 54.0, 58.0, 61.0]
+		}]
+		width: 640
+		height: 360
+		theme: .EditorialLight
+	}
+	let specs: List[ChartSpec] = [specA, specB]
+	let state: List[I64] = [0]
+	b.Iter(() => {
+		let spec = specs[state[0] & 1]
+		state[0] = state[0] + 1
+		match RenderPng(spec, fSlice) {
+			.Ok(pngBytes) => b.Keep(pngBytes.Len())
+			.Err(_) => {}
+		}
+	})
+}
+
+@Bench
+fun BenchSvgPie8(b: ^testing.Bench) {
+	let labels = ["Compute", "Storage", "Network", "Cache", "Queue", "Search", "Auth", "Logs"]
+	let specs: List[ChartSpec] = [ChartSpec{
+		kind: .Pie
+		title: "Cost Split A"
+		labels: labels
+		series: [Series{ name: "USD"; values: [34.0, 18.0, 12.0, 9.0, 8.0, 7.0, 6.0, 6.0] }]
+		width: 640
+		height: 360
+		theme: .LinCyan
+	}, ChartSpec{
+		kind: .Pie
+		title: "Cost Split B"
+		labels: labels
+		series: [Series{ name: "USD"; values: [28.0, 22.0, 14.0, 11.0, 9.0, 6.0, 5.0, 5.0] }]
+		width: 640
+		height: 360
+		theme: .MidnightDark
+	}]
+	let state: List[I64] = [0]
+	b.Iter(() => {
+		let spec = specs[state[0] & 1]
+		state[0] = state[0] + 1
+		match RenderSvg(spec) {
+			.Ok(svg) => b.Keep(svg.Len())
+			.Err(_) => {}
+		}
+	})
+}
+
+@Bench
+fun BenchNiceScale(b: ^testing.Bench) {
+	let mins: List[F64] = [0.0, -47.3, 12.4, 0.0012, 12500.0, 42.0]
+	let maxs: List[F64] = [97.5, 183.9, 89.2, 0.0087, 987654.0, 42.0]
+	let state: List[I64] = [0]
+	b.Iter(() => {
+		let idx = state[0] % 6
+		state[0] = state[0] + 1
+		let res = NiceScale(mins[idx], maxs[idx], 6)
+		b.Keep(res.ticks.Len() as F64 + res.step)
+	})
+}

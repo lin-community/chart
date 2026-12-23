@@ -1,0 +1,704 @@
+@file:When(BuildTarget.IS_TEST)
+
+import core.math
+import grove.img
+import grove.limits
+import std.testing
+
+fun ContainsStr(haystack: String, needle: String) -> Bool {
+	let h = haystack.Bytes()
+	let n = needle.Bytes()
+	if n.Len() == 0 { return true }
+	if n.Len() > h.Len() { return false }
+	var i: I64 = 0
+	for i + n.Len() <= h.Len() {
+		var j: I64 = 0
+		var ok = true
+		for j < n.Len() {
+			if h[i + j] != n[j] {
+				ok = false
+				break
+			}
+			j += 1
+		}
+		if ok { return true }
+		i += 1
+	}
+	false
+}
+
+fun LoadSampleFontBytes() -> List[U8] {
+	let candidates = [".lin/deps/font/testdata/NotoSans-Regular.ttf", "../font/testdata/NotoSans-Regular.ttf"]
+	var i: I64 = 0
+	for i < candidates.Len() {
+		match limits.ReadFileBounded(candidates[i], limits.DEFAULT_MAX_BYTES) {
+			.Ok(bytes) => return bytes
+			.Err(_) => {}
+		}
+		i += 1
+	}
+	[]
+}
+
+fun CountDistinctSampledColors(decoded: img.Image) -> I64 {
+	let w = decoded.Width()
+	let h = decoded.Height()
+	if w <= 0 || h <= 0 { return 0 }
+	let first = match decoded.GetPixel(0, 0) {
+		.Some(c) => c
+		.None => return 0
+	}
+	var seen: List[img.Color] = [first]
+	let stepX = MaxI64(1, w / 32)
+	let stepY = MaxI64(1, h / 24)
+	var y: I64 = 0
+	for y < h {
+		var x: I64 = 0
+		for x < w {
+			match decoded.GetPixel(x, y) {
+				.Some(c) => {
+					var found = false
+					var k: I64 = 0
+					for k < seen.Len() {
+						if seen[k].Equals(c) {
+							found = true
+							break
+						}
+						k += 1
+					}
+					if !found && seen.Len() < 16 {
+						seen.Push(c)
+					}
+				}
+				.None => {}
+			}
+			x += stepX
+		}
+		y += stepY
+	}
+	seen.Len()
+}
+
+fun VerifyPngBytes(t: ^testing.Test, bytes: List[U8], expectedW: I64, expectedH: I64) {
+	t.Assert(bytes.Len() > 64, "PNG bytes should be non-trivial")
+	t.Equal(bytes[0], 0x89 as U8)
+	t.Equal(bytes[1], 0x50 as U8)
+	t.Equal(bytes[2], 0x4E as U8)
+	t.Equal(bytes[3], 0x47 as U8)
+	let decoded = match img.Decode(bytes) {
+		.Ok(d) => d
+		.Err(e) => {
+			t.Fail("failed to decode rendered PNG: " + e.ToString())
+			return
+		}
+	}
+	t.Equal(decoded.Width(), expectedW)
+	t.Equal(decoded.Height(), expectedH)
+	let distinct = CountDistinctSampledColors(decoded)
+	t.Assert(distinct >= 3, "rendered PNG should contain multiple distinct colors (got " + distinct.ToString() + ")")
+}
+
+// Placed first per C19 (#ISSUE-061/062/063/069).
+@Test
+fun TestConcurrentRender4WorkersRace(t: ^testing.Test) {
+	let emptyFont: List[U8] = []
+	let workers: List[Task[I64]] = []
+	var wid: I64 = 0
+	for wid < 4 {
+		let workerId = wid
+		let task = spawn {
+			var okCount: I64 = 0
+			var iter: I64 = 0
+			for iter < 10 {
+				let kind: ChartKind = match (workerId + iter) % 5 {
+					0 => .Line
+					1 => .Bar
+					2 => .Area
+					3 => .Scatter
+					_ => .Pie
+				}
+				let theme: ChartTheme = match iter % 3 {
+					0 => .LinCyan
+					1 => .EditorialLight
+					_ => .MidnightDark
+				}
+				let spec = ChartSpec{
+					kind: kind
+					title: "Worker " + workerId.ToString()
+					labels: ["A", "B", "C", "D", "E", "F"]
+					series: [Series{ name: "S1"; values: [12.0, 28.0, 19.0, 44.0, 31.0, 52.0] }]
+					width: 320
+					height: 200
+					theme: theme
+				}
+				match RenderSvg(spec) {
+					.Ok(svg) => {
+						if svg.Len() > 100 {
+							okCount += 1
+						}
+					}
+					.Err(_) => {}
+				}
+				if iter < 1 {
+					let pngSpec = ChartSpec{
+						kind: kind
+						title: "Worker " + workerId.ToString()
+						labels: ["A", "B", "C", "D", "E", "F"]
+						series: [Series{ name: "S1"; values: [12.0, 28.0, 19.0, 44.0, 31.0, 52.0] }]
+						width: 160
+						height: 100
+						theme: theme
+					}
+					let fSlice = emptyFont.AsSlice()
+					match RenderPng(pngSpec, fSlice) {
+						.Ok(pngBytes) => {
+							if pngBytes.Len() > 100 {
+								okCount += 1
+							}
+						}
+						.Err(_) => {}
+					}
+				}
+				iter += 1
+			}
+			okCount
+		}
+		workers.Push(task)
+		wid += 1
+	}
+	var totalOk: I64 = 0
+	var j: I64 = 0
+	for j < workers.Len() {
+		totalOk += workers[j].Join()
+		j += 1
+	}
+	// 4 workers * (10 SVG + 1 PNG) = 44
+	t.Equal(totalOk, 44)
+}
+
+@Test
+fun TestAllFiveKindsSvgAndPng(t: ^testing.Test) {
+	let fontBytes = LoadSampleFontBytes()
+	let fSlice = fontBytes.AsSlice()
+	let kinds: List[ChartKind] = [.Line, .Bar, .Area, .Scatter, .Pie]
+	var i: I64 = 0
+	for i < kinds.Len() {
+		let k = kinds[i]
+		let spec = ChartSpec{
+			kind: k
+			title: "Quarterly Metrics"
+			subtitle: "Lin Cyan Editorial"
+			xLabel: "Quarter"
+			yLabel: "Value"
+			labels: ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"]
+			series: [Series{
+				name: "Primary"
+				values: [18.0, 42.0, 35.0, 64.0, 52.0, 81.0]
+				xValues: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+			}, Series{
+				name: "Baseline"
+				values: [12.0, 24.0, 29.0, 38.0, 44.0, 51.0]
+				xValues: [1.2, 2.1, 3.3, 4.1, 5.2, 6.1]
+			}]
+			width: 400
+			height: 240
+			theme: .LinCyan
+		}
+		let svg = match RenderSvg(spec) {
+			.Ok(s) => s
+			.Err(e) => {
+				t.Fail("RenderSvg failed: " + e.ToString())
+				return
+			}
+		}
+		t.Assert(ContainsStr(svg, "<svg "), "SVG must contain <svg opening tag")
+		t.Assert(ContainsStr(svg, "</svg>"), "SVG must contain </svg> closing tag")
+		t.Assert(ContainsStr(svg, "Quarterly Metrics"), "SVG must include title")
+		match k {
+			.Area => t.Assert(ContainsStr(svg, "linearGradient"), "Area chart must include gradient fill")
+			.Line => t.Assert(ContainsStr(svg, "stroke-dasharray=\"4 4\""), "Line chart must include dashed grid")
+			.Bar => t.Assert(ContainsStr(svg, " Q "), "Bar chart must include rounded-top quadratic curves")
+			.Scatter => t.Assert(ContainsStr(svg, "<circle "), "Scatter chart must include circles")
+			.Pie => t.Assert(ContainsStr(svg, "%"), "Pie chart legend must show percentages")
+		}
+		let pngBytes = match RenderPng(spec, fSlice) {
+			.Ok(b) => b
+			.Err(e) => {
+				t.Fail("RenderPng failed: " + e.ToString())
+				return
+			}
+		}
+		VerifyPngBytes(t, pngBytes, 400, 240)
+		i += 1
+	}
+}
+
+@Test
+fun TestThreeThemesDistinct(t: ^testing.Test) {
+	let emptyFont: List[U8] = []
+	let fSlice = emptyFont.AsSlice()
+	let baseSeries = [Series{ name: "Throughput"; values: [10.0, 30.0, 22.0, 48.0] }]
+	let specCyan = ChartSpec{
+		kind: .Bar
+		title: "Theme"
+		labels: ["A", "B", "C", "D"]
+		series: baseSeries
+		width: 360
+		height: 240
+		theme: .LinCyan
+	}
+	let specEd = ChartSpec{
+		kind: .Bar
+		title: "Theme"
+		labels: ["A", "B", "C", "D"]
+		series: baseSeries
+		width: 360
+		height: 240
+		theme: .EditorialLight
+	}
+	let specDark = ChartSpec{
+		kind: .Bar
+		title: "Theme"
+		labels: ["A", "B", "C", "D"]
+		series: baseSeries
+		width: 360
+		height: 240
+		theme: .MidnightDark
+	}
+
+	let svgCyan = match RenderSvg(specCyan) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let svgEd = match RenderSvg(specEd) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let svgDark = match RenderSvg(specDark) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(ContainsStr(svgCyan, "#0EA5E9"), "LinCyan must use #0EA5E9")
+	t.Assert(ContainsStr(svgEd, "#2563EB"), "EditorialLight must use #2563EB")
+	t.Assert(ContainsStr(svgDark, "#0B1220"), "MidnightDark must use #0B1220 background")
+	t.Assert(ContainsStr(svgDark, "#38BDF8"), "MidnightDark must use #38BDF8 accent")
+
+	let pngDark = match RenderPng(specDark, fSlice) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let decoded = match img.Decode(pngDark) {
+		.Ok(d) => d
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	let corner = decoded.GetPixel(0, 0)
+	match corner {
+		.Some(c) => {
+			t.Equal(c.r, 11 as U8)
+			t.Equal(c.g, 18 as U8)
+			t.Equal(c.b, 32 as U8)
+		}
+		.None => t.Fail("missing corner pixel")
+	}
+}
+
+@Test
+fun TestNegativeBarsAndSinglePieSlice(t: ^testing.Test) {
+	let fontBytes = LoadSampleFontBytes()
+	let fSlice = fontBytes.AsSlice()
+	let barSpec = ChartSpec{
+		kind: .Bar
+		title: "Net Delta"
+		labels: ["Jan", "Feb", "Mar", "Apr"]
+		series: [Series{ name: "PnL"; values: [-25.0, 40.0, -10.0, 55.0]; color: "#10B981" }]
+		width: 480
+		height: 300
+	}
+	let barSvg = match RenderSvg(barSpec) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(ContainsStr(barSvg, "#10B981"), "custom series color should appear in SVG")
+	let barPng = match RenderPng(barSpec, fSlice) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	VerifyPngBytes(t, barPng, 480, 300)
+
+	let pieSpec = ChartSpec{
+		kind: .Pie
+		title: "Single Slice"
+		labels: ["Only"]
+		series: [Series{ name: "Share"; values: [100.0] }]
+		width: 480
+		height: 300
+	}
+	let pieSvg = match RenderSvg(pieSpec) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(ContainsStr(pieSvg, "<circle "), "single 100% pie slice should render a full circle")
+	let piePng = match RenderPng(pieSpec, fSlice) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	VerifyPngBytes(t, piePng, 480, 300)
+}
+
+@Test
+fun TestCjkLabelsAndNoFontFallback(t: ^testing.Test) {
+	let fontBytes = LoadSampleFontBytes()
+	let fSlice = fontBytes.AsSlice()
+	let emptyFont: List[U8] = []
+	let emptySlice = emptyFont.AsSlice()
+	let spec = ChartSpec{
+		kind: .Bar
+		title: "季度营收统计"
+		subtitle: "单位：万元"
+		labels: ["一月", "二月", "三月", "四月"]
+		series: [Series{ name: "营收"; values: [120.0, 210.0, 185.0, 260.0] }]
+		width: 600
+		height: 360
+	}
+	let svg = match RenderSvg(spec) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(ContainsStr(svg, "季度营收统计"), "CJK title must stay intact in SVG")
+	let pngWithFont = match RenderPng(spec, fSlice) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	VerifyPngBytes(t, pngWithFont, 600, 360)
+	let pngNoFont = match RenderPng(spec, emptySlice) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	VerifyPngBytes(t, pngNoFont, 600, 360)
+}
+
+@Test
+fun TestNiceScaleVectors(t: ^testing.Test) {
+	let s1 = NiceScale(0.0, 97.0, 6)
+	t.Assert(s1.min <= 0.0 && s1.max >= 97.0, "NiceScale must cover input range")
+	t.Assert(s1.step > 0.0 && s1.ticks.Len() >= 2, "NiceScale must return valid ticks")
+
+	let sZero = NiceScale(0.0, 0.0, 5)
+	t.Assert(sZero.max > sZero.min && sZero.step > 0.0, "all-zero range must expand safely")
+
+	let sEq = NiceScale(42.0, 42.0, 5)
+	t.Assert(sEq.min < 42.0 && sEq.max > 42.0, "all-equal range must expand symmetrically")
+
+	let sInv = NiceScale(100.0, 10.0, 5)
+	t.Assert(sInv.min <= 10.0 && sInv.max >= 100.0, "inverted range must still cover [10, 100]")
+
+	let nan = 0.0 / 0.0
+	let posInf = 1.0 / 0.0
+	let sNan = NiceScale(nan, posInf, 5)
+	t.Assert(math.IsFinite(sNan.min) && math.IsFinite(sNan.max) && sNan.max > sNan.min, "NaN/Inf range must remain finite")
+}
+
+@Test
+fun TestAdversarialXssEscapingAndColorInjection(t: ^testing.Test) {
+	let spec = ChartSpec{
+		kind: .Line
+		title: "<script>alert(\"xss\")</script>"
+		subtitle: "A & B < C 'D'"
+		xLabel: "<img src=x onerror=1>"
+		yLabel: "<b>val</b>"
+		labels: ["<x>", "y&z"]
+		series: [Series{ name: "<svg/onload=1>"; values: [1.0, 2.0] }]
+		width: 500
+		height: 300
+	}
+	let svg = match RenderSvg(spec) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(!ContainsStr(svg, "<script>"), "raw <script> must not appear in SVG")
+	t.Assert(!ContainsStr(svg, "<img "), "raw <img> must not appear in SVG")
+	t.Assert(!ContainsStr(svg, "<svg/onload"), "raw <svg/onload must not appear in SVG")
+	t.Assert(ContainsStr(svg, "&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;"), "title must be strictly XML escaped")
+	t.Assert(ContainsStr(svg, "A &amp; B &lt; C &#39;D&#39;"), "subtitle must escape &, <, and '")
+
+	let injectSpec = ChartSpec{
+		kind: .Line
+		series: [Series{ name: "Bad"; values: [1.0, 2.0]; color: "#fff\" onload=\"alert(1)" }]
+		width: 300
+		height: 200
+	}
+	match RenderSvg(injectSpec) {
+		.Ok(_) => t.Fail("malformed/injected hex color must be rejected")
+		.Err(e) => t.Equal(e.kind, ChartErrorKind.InvalidConfig)
+	}
+}
+
+@Test
+fun TestAdversarialNanInfEqualAndZeroPie(t: ^testing.Test) {
+	let emptyFont: List[U8] = []
+	let fSlice = emptyFont.AsSlice()
+	let nan = 0.0 / 0.0
+	let posInf = 1.0 / 0.0
+	let negInf = -1.0 / 0.0
+
+	let nanSpec = ChartSpec{
+		kind: .Area
+		title: "Gap Handling"
+		series: [Series{
+			name: "Sensor"
+			values: [10.0, nan, 20.0, posInf, 15.0, negInf, 30.0]
+		}]
+		width: 480
+		height: 280
+	}
+	let nanSvg = match RenderSvg(nanSpec) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(!ContainsStr(nanSvg, "NaN"), "SVG must not contain NaN coordinates")
+	t.Assert(!ContainsStr(nanSvg, "Inf"), "SVG must not contain Inf coordinates")
+	let nanPng = match RenderPng(nanSpec, fSlice) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	VerifyPngBytes(t, nanPng, 480, 280)
+
+	let allNanSpec = ChartSpec{
+		kind: .Line
+		title: "All NaN"
+		series: [Series{ name: "Bad"; values: [nan, posInf, negInf] }]
+		width: 320
+		height: 200
+	}
+	let allNanSvg = match RenderSvg(allNanSpec) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(ContainsStr(allNanSvg, "</svg>"), "all-NaN series must still render valid SVG")
+
+	let eqSpec = ChartSpec{
+		kind: .Line
+		title: "All Equal"
+		series: [Series{ name: "Flat"; values: [7.5, 7.5, 7.5, 7.5] }]
+		width: 360
+		height: 240
+	}
+	let eqSvg = match RenderSvg(eqSpec) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(ContainsStr(eqSvg, "</svg>"), "all-equal series must render cleanly")
+
+	let zeroPieSpec = ChartSpec{
+		kind: .Pie
+		title: "Zero Pie"
+		labels: ["A", "B", "C"]
+		series: [Series{ name: "Empty"; values: [0.0, 0.0, 0.0] }]
+		width: 400
+		height: 280
+	}
+	let zeroPieSvg = match RenderSvg(zeroPieSpec) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	t.Assert(ContainsStr(zeroPieSvg, "No positive data"), "all-zero pie must show graceful empty state")
+	let zeroPiePng = match RenderPng(zeroPieSpec, fSlice) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail(e.ToString())
+			return
+		}
+	}
+	VerifyPngBytes(t, zeroPiePng, 400, 280)
+}
+
+@Test
+fun TestAdversarialLimitsAndErrors(t: ^testing.Test) {
+	// Empty series -> EmptyData
+	match RenderSvg(ChartSpec{ width: 200; height: 150 }) {
+		.Ok(_) => t.Fail("empty series must fail")
+		.Err(e) => t.Equal(e.kind, ChartErrorKind.EmptyData)
+	}
+	// Series with empty values -> EmptyData
+	match RenderSvg(ChartSpec{ series: [Series{ name: "E"; values: [] }]; width: 200; height: 150 }) {
+		.Ok(_) => t.Fail("empty values must fail")
+		.Err(e) => t.Equal(e.kind, ChartErrorKind.EmptyData)
+	}
+	// Invalid dimensions -> InvalidConfig
+	match RenderSvg(ChartSpec{ series: [Series{ name: "S"; values: [1.0] }]; width: 0; height: 100 }) {
+		.Ok(_) => t.Fail("zero width must fail")
+		.Err(e) => t.Equal(e.kind, ChartErrorKind.InvalidConfig)
+	}
+	// Mismatched xValues -> InvalidConfig
+	match RenderSvg(ChartSpec{
+		kind: .Scatter
+		series: [Series{ name: "S"; values: [1.0, 2.0]; xValues: [1.0] }]
+		width: 200
+		height: 150
+	}) {
+		.Ok(_) => t.Fail("mismatched xValues must fail")
+		.Err(e) => t.Equal(e.kind, ChartErrorKind.InvalidConfig)
+	}
+	// Invalid font bytes -> RenderFailed
+	let badFont: List[U8] = [0x01 as U8, 0x02 as U8, 0x03 as U8, 0x04 as U8]
+	let badSlice = badFont.AsSlice()
+	match RenderPng(ChartSpec{
+		series: [Series{ name: "S"; values: [1.0] }]
+		width: 200
+		height: 150
+	}, badSlice) {
+		.Ok(_) => t.Fail("invalid font bytes must fail")
+		.Err(e) => t.Equal(e.kind, ChartErrorKind.RenderFailed)
+	}
+
+	// Exact boundary clamp checks: limit passes, limit + 1 fails with LimitExceeded.
+	let lim = ChartLimits{
+		maxWidth: 200
+		maxHeight: 160
+		maxSeries: 2
+		maxPoints: 5
+	}
+	let okSpec = ChartSpec{
+		series: [Series{ name: "A"; values: [1.0, 2.0, 3.0] }, Series{ name: "B"; values: [4.0, 5.0] }]
+		width: 200
+		height: 160
+		limits: lim
+	}
+	match RenderSvg(okSpec) {
+		.Ok(_) => {}
+		.Err(e) => t.Fail("exact limit boundary must pass: " + e.ToString())
+	}
+
+	match RenderSvg(ChartSpec{
+		series: okSpec.series
+		width: 201
+		height: 160
+		limits: lim
+	}) {
+		.Ok(_) => t.Fail("maxWidth + 1 must fail")
+		.Err(e) => t.Equal(e.kind, ChartErrorKind.LimitExceeded)
+	}
+	match RenderSvg(ChartSpec{
+		series: okSpec.series
+		width: 200
+		height: 161
+		limits: lim
+	}) {
+		.Ok(_) => t.Fail("maxHeight + 1 must fail")
+		.Err(e) => t.Equal(e.kind, ChartErrorKind.LimitExceeded)
+	}
+	let overSeries = [Series{ name: "A"; values: [1.0] }, Series{ name: "B"; values: [2.0] }, Series{ name: "C"; values: [3.0] }]
+	match RenderSvg(ChartSpec{
+		series: overSeries
+		width: 200
+		height: 160
+		limits: lim
+	}) {
+		.Ok(_) => t.Fail("maxSeries + 1 must fail")
+		.Err(e) => t.Equal(e.kind, ChartErrorKind.LimitExceeded)
+	}
+	let overPoints = [Series{ name: "A"; values: [1.0, 2.0, 3.0] }, Series{ name: "B"; values: [4.0, 5.0, 6.0] }]
+	match RenderSvg(ChartSpec{
+		series: overPoints
+		width: 200
+		height: 160
+		limits: lim
+	}) {
+		.Ok(_) => t.Fail("maxPoints + 1 must fail")
+		.Err(e) => t.Equal(e.kind, ChartErrorKind.LimitExceeded)
+	}
+}
+
+@Test
+fun TestStress10kPointLineDualBackend(t: ^testing.Test) {
+	let n: I64 = 10000
+	let vals = List[F64].WithCapacity(n)
+	var i: I64 = 0
+	for i < n {
+		let x = i as F64 * 0.015
+		vals.Push(50.0 + 35.0 * math.Sin(x) + 12.0 * math.Cos(x * 0.37))
+		i += 1
+	}
+	let spec = ChartSpec{
+		kind: .Line
+		title: "10k Telemetry Signal"
+		series: [Series{ name: "Signal"; values: vals }]
+		width: 480
+		height: 240
+		theme: .LinCyan
+	}
+	let svg = match RenderSvg(spec) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("10k SVG render failed: " + e.ToString())
+			return
+		}
+	}
+	t.Assert(svg.Len() > 50000, "10k SVG should contain full polyline data")
+	t.Assert(ContainsStr(svg, "</svg>"), "10k SVG must close cleanly")
+
+	let emptyFont: List[U8] = []
+	let fSlice = emptyFont.AsSlice()
+	let pngBytes = match RenderPng(spec, fSlice) {
+		.Ok(b) => b
+		.Err(e) => {
+			t.Fail("10k PNG render failed: " + e.ToString())
+			return
+		}
+	}
+	VerifyPngBytes(t, pngBytes, 480, 240)
+}

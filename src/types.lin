@@ -1,0 +1,221 @@
+//! Public configuration types, themes, and palette tokens for `chart`.
+
+import grove.img
+
+/// Built-in visual themes matching the `Lin Cyan Editorial` design tokens.
+pub enum ChartTheme {
+	/// Bright canvas with Lin sky/cyan primary palette (default).
+	LinCyan
+	/// Soft slate editorial canvas with low-saturation multi-hue palette.
+	EditorialLight
+	/// Deep midnight dark dashboard canvas with high-contrast accents.
+	MidnightDark
+}
+
+/// Supported chart types across both SVG and PNG backends.
+pub enum ChartKind {
+	Line
+	Bar
+	Area
+	Scatter
+	Pie
+}
+
+/// Safety budgets checked before allocating render buffers.
+pub struct ChartLimits {
+	pub maxWidth: I64 = 4096
+	pub maxHeight: I64 = 4096
+	pub maxSeries: I64 = 64
+	pub maxPoints: I64 = 100000
+}
+
+def ChartLimits {
+	/// Returns default conservative limits (`4096x4096`, 64 series, 100k points).
+	pub fun Default() -> ChartLimits {
+		ChartLimits{}
+	}
+
+	/// Validates that all configured limits are strictly positive.
+	pub fun Validate(self) -> Unit ! ChartError {
+		if self.maxWidth <= 0 {
+			return .Err(ChartError.New(.InvalidConfig, "chart: maxWidth must be > 0"))
+		}
+		if self.maxHeight <= 0 {
+			return .Err(ChartError.New(.InvalidConfig, "chart: maxHeight must be > 0"))
+		}
+		if self.maxSeries <= 0 {
+			return .Err(ChartError.New(.InvalidConfig, "chart: maxSeries must be > 0"))
+		}
+		if self.maxPoints <= 0 {
+			return .Err(ChartError.New(.InvalidConfig, "chart: maxPoints must be > 0"))
+		}
+		.Ok(.())
+	}
+}
+
+/// A single data series in a chart.
+pub struct Series {
+	pub name: String
+	pub values: List[F64]
+	/// Optional explicit X coordinates for `Scatter` charts; must match `values.Len()` when non-empty.
+	pub xValues: List[F64] = []
+	/// Optional `#RGB` / `#RRGGBB` / `#RRGGBBAA` override; empty selects from the theme palette.
+	pub color: String = ""
+}
+
+/// Full declarative specification shared by `RenderSvg` and `RenderPng`.
+pub struct ChartSpec {
+	pub kind: ChartKind = .Line
+	pub title: String = ""
+	pub subtitle: String = ""
+	pub xLabel: String = ""
+	pub yLabel: String = ""
+	pub labels: List[String] = []
+	pub series: List[Series] = []
+	pub width: I64 = 800
+	pub height: I64 = 480
+	pub theme: ChartTheme = .LinCyan
+	pub showLegend: Bool = true
+	pub showGrid: Bool = true
+	pub limits: ChartLimits = ChartLimits{}
+}
+
+/// Resolved visual tokens for a single `ChartTheme`.
+struct ThemeTokens {
+	isDark: Bool
+	bgHex: String
+	surfaceHex: String
+	borderHex: String
+	gridHex: String
+	axisHex: String
+	textHex: String
+	mutedHex: String
+	bg: img.Color
+	surface: img.Color
+	border: img.Color
+	grid: img.Color
+	axis: img.Color
+	text: img.Color
+	muted: img.Color
+	paletteHex: List[String]
+	palette: List[img.Color]
+}
+
+fun RgbColor(r: I64, g: I64, b: I64) -> img.Color {
+	img.Color.Rgb(r as U8, g as U8, b as U8)
+}
+
+fun RgbaColor(r: I64, g: I64, b: I64, a: I64) -> img.Color {
+	img.Color.Rgba(r as U8, g as U8, b as U8, a as U8)
+}
+
+fun WithAlpha(c: img.Color, a: I64) -> img.Color {
+	let clamped = if a < 0 {
+		0
+	} else if a > 255 {
+		255
+	} else {
+		a
+	}
+	img.Color.Rgba(c.r, c.g, c.b, clamped as U8)
+}
+
+fun GetThemeTokens(theme: ChartTheme) -> ThemeTokens {
+	match theme {
+		.LinCyan => ThemeTokens{
+			isDark: false
+			bgHex: "#FFFFFF"
+			surfaceHex: "#F8FAFC"
+			borderHex: "#E2E8F0"
+			gridHex: "#E2E8F0"
+			axisHex: "#CBD5E1"
+			textHex: "#0F172A"
+			mutedHex: "#64748B"
+			bg: RgbColor(255, 255, 255)
+			surface: RgbColor(248, 250, 252)
+			border: RgbColor(226, 232, 240)
+			grid: RgbColor(226, 232, 240)
+			axis: RgbColor(203, 213, 225)
+			text: RgbColor(15, 23, 42)
+			muted: RgbColor(100, 116, 139)
+			paletteHex: ["#0EA5E9", "#06B6D4", "#10B981", "#6366F1", "#F59E0B", "#F43F5E", "#8B5CF6", "#14B8A6"]
+			palette: [RgbColor(14, 165, 233), RgbColor(6, 182, 212), RgbColor(16, 185, 129), RgbColor(99, 102, 241), RgbColor(245, 158, 11), RgbColor(244, 63, 94), RgbColor(139, 92, 246), RgbColor(20, 184, 166)]
+		}
+		.EditorialLight => ThemeTokens{
+			isDark: false
+			bgHex: "#F8FAFC"
+			surfaceHex: "#FFFFFF"
+			borderHex: "#E2E8F0"
+			gridHex: "#E2E8F0"
+			axisHex: "#CBD5E1"
+			textHex: "#0F172A"
+			mutedHex: "#64748B"
+			bg: RgbColor(248, 250, 252)
+			surface: RgbColor(255, 255, 255)
+			border: RgbColor(226, 232, 240)
+			grid: RgbColor(226, 232, 240)
+			axis: RgbColor(203, 213, 225)
+			text: RgbColor(15, 23, 42)
+			muted: RgbColor(100, 116, 139)
+			paletteHex: ["#2563EB", "#0F766E", "#D97706", "#BE123C", "#4F46E5", "#0891B2", "#65A30D", "#9333EA"]
+			palette: [RgbColor(37, 99, 235), RgbColor(15, 118, 110), RgbColor(217, 119, 6), RgbColor(190, 18, 60), RgbColor(79, 70, 229), RgbColor(8, 145, 178), RgbColor(101, 163, 13), RgbColor(147, 51, 234)]
+		}
+		.MidnightDark => ThemeTokens{
+			isDark: true
+			bgHex: "#0B1220"
+			surfaceHex: "#0F172A"
+			borderHex: "#1E293B"
+			gridHex: "#1E293B"
+			axisHex: "#334155"
+			textHex: "#F1F5F9"
+			mutedHex: "#94A3B8"
+			bg: RgbColor(11, 18, 32)
+			surface: RgbColor(15, 23, 42)
+			border: RgbColor(30, 41, 59)
+			grid: RgbColor(30, 41, 59)
+			axis: RgbColor(51, 65, 85)
+			text: RgbColor(241, 245, 249)
+			muted: RgbColor(148, 163, 184)
+			paletteHex: ["#38BDF8", "#22D3EE", "#34D399", "#A78BFA", "#FBBF24", "#FB7185", "#60A5FA", "#2DD4BF"]
+			palette: [RgbColor(56, 189, 248), RgbColor(34, 211, 238), RgbColor(52, 211, 153), RgbColor(167, 139, 250), RgbColor(251, 191, 36), RgbColor(251, 113, 133), RgbColor(96, 165, 250), RgbColor(45, 212, 191)]
+		}
+	}
+}
+
+fun IsValidHexColor(s: String) -> Bool {
+	match img.Color.FromHex(s) {
+		.Ok(_) => true
+		.Err(_) => false
+	}
+}
+
+fun ResolveSeriesColor(tokens: ThemeTokens, s: Series, index: I64) -> img.Color {
+	if s.color.Len() > 0 {
+		match img.Color.FromHex(s.color) {
+			.Ok(c) => return c
+			.Err(_) => {}
+		}
+	}
+	let n = tokens.palette.Len()
+	let idx = if index < 0 { 0 } else { index % n }
+	tokens.palette[idx]
+}
+
+fun ResolveSeriesHex(tokens: ThemeTokens, s: Series, index: I64) -> String {
+	if s.color.Len() > 0 && IsValidHexColor(s.color) { return s.color }
+	let n = tokens.paletteHex.Len()
+	let idx = if index < 0 { 0 } else { index % n }
+	tokens.paletteHex[idx]
+}
+
+fun PaletteColorAt(tokens: ThemeTokens, index: I64) -> img.Color {
+	let n = tokens.palette.Len()
+	let idx = if index < 0 { 0 } else { index % n }
+	tokens.palette[idx]
+}
+
+fun PaletteHexAt(tokens: ThemeTokens, index: I64) -> String {
+	let n = tokens.paletteHex.Len()
+	let idx = if index < 0 { 0 } else { index % n }
+	tokens.paletteHex[idx]
+}

@@ -1,0 +1,39 @@
+//! Error types for the `chart` package.
+
+/// Classification of failures returned by `chart` validation and rendering.
+pub enum ChartErrorKind {
+	/// Invalid dimensions, mismatched series lengths, malformed colors, or invalid limits.
+	InvalidConfig
+	/// Requested width, height, series count, or total point count exceeds `ChartLimits`.
+	LimitExceeded
+	/// No series or no data points were provided to render.
+	EmptyData
+	/// Font loading, canvas allocation, or PNG encoding failed.
+	RenderFailed
+}
+
+/// Structured error returned by fallible `chart` operations.
+pub struct ChartError {
+	pub kind: ChartErrorKind
+	pub message: String
+}
+
+def ChartError {
+	/// Constructs a new `ChartError` with the given `kind` and human-readable `message`.
+	pub fun New(kind: ChartErrorKind, message: String) -> ChartError {
+		ChartError{ kind: kind; message: message }
+	}
+}
+
+def ChartError: ToString {
+	/// Formats this error as a diagnostic message.
+	pub fun ToString(self) -> String {
+		if self.message.Len() > 0 { return self.message }
+		match self.kind {
+			.InvalidConfig => "InvalidConfig"
+			.LimitExceeded => "LimitExceeded"
+			.EmptyData => "EmptyData"
+			.RenderFailed => "RenderFailed"
+		}
+	}
+}

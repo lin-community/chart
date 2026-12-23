@@ -1,0 +1,167 @@
+//! Per-render TrueType text rendering helper with a local glyph coverage cache.
+//!
+//! No global cache exists: every `RenderPng` call owns its own `TextRenderer` instance
+//! so repeated characters within one chart (digits, axis labels, legends) are rasterized
+//! only once per `(glyphId, size)` pair while keeping renders 100% pure and thread-safe.
+
+import font
+import grove.img
+
+struct CachedGlyph {
+	gid: U32
+	sizeTenths: I64
+	bitmap: font.GlyphBitmap
+}
+
+struct TextRenderer {
+	hasFont: Bool
+	loaded: ?font.Font
+	cache: List[CachedGlyph]
+}
+
+fun Utf8NextCodepoint(s: String, pos: I64) -> struct(U32, I64) {
+	let n = s.Len()
+	if pos >= n { return .(0 as U32, pos) }
+	let b0 = s.ByteAt(pos) as I64
+	if b0 < 0x80 { return .(b0 as U32, pos + 1) }
+	if b0 >= 0xC2 && b0 <= 0xDF && pos + 1 < n {
+		let b1 = s.ByteAt(pos + 1) as I64
+		if b1 >= 0x80 && b1 <= 0xBF {
+			return .(((b0 & 0x1F) << 6 | b1 & 0x3F) as U32, pos + 2)
+		}
+	}
+	if b0 >= 0xE0 && b0 <= 0xEF && pos + 2 < n {
+		let b1 = s.ByteAt(pos + 1) as I64
+		let b2 = s.ByteAt(pos + 2) as I64
+		if b1 >= 0x80 && b1 <= 0xBF && b2 >= 0x80 && b2 <= 0xBF {
+			let cp = (b0 & 0x0F) << 12 | (b1 & 0x3F) << 6 | b2 & 0x3F
+			if cp >= 0x800 && !(cp >= 0xD800 && cp <= 0xDFFF) {
+				return .(cp as U32, pos + 3)
+			}
+		}
+	}
+	if b0 >= 0xF0 && b0 <= 0xF4 && pos + 3 < n {
+		let b1 = s.ByteAt(pos + 1) as I64
+		let b2 = s.ByteAt(pos + 2) as I64
+		let b3 = s.ByteAt(pos + 3) as I64
+		if b1 >= 0x80 && b1 <= 0xBF && b2 >= 0x80 && b2 <= 0xBF && b3 >= 0x80 && b3 <= 0xBF {
+			let cp = (b0 & 0x07) << 18 | (b1 & 0x3F) << 12 | (b2 & 0x3F) << 6 | b3 & 0x3F
+			if cp >= 0x10000 && cp <= 0x10FFFF { return .(cp as U32, pos + 4) }
+		}
+	}
+	.(0xFFFD as U32, pos + 1)
+}
+
+fun RasterizeCached(tr: ^TextRenderer, f: font.Font, gid: U32, size: F64) -> ?font.GlyphBitmap {
+	let keySize = RoundToI64(size * 10.0)
+	var i: I64 = 0
+	let n = tr.cache.Len()
+	for i < n {
+		let entry = tr.cache[i]
+		if entry.gid == gid && entry.sizeTenths == keySize {
+			return .Some(entry.bitmap)
+		}
+		i += 1
+	}
+	match f.Rasterize(gid, size) {
+		.Ok(bm) => {
+			if tr.cache.Len() < 256 {
+				tr.cache.Push(CachedGlyph{ gid: gid; sizeTenths: keySize; bitmap: bm })
+			}
+			.Some(bm)
+		}
+		.Err(_) => .None
+	}
+}
+
+fun DrawChartText(cv: ^img.Canvas, tr: ^TextRenderer, x: I64, y: I64, size: F64, color: img.Color, text: String) {
+	if text.Len() == 0 { return }
+	match tr.loaded {
+		.Some(f) => {
+			let upem = f.UnitsPerEm()
+			if upem <= 0 { return }
+			let scaleF = size / upem as F64
+			let baselineY = y + RoundToI64(f.Ascent() as F64 * scaleF)
+			let cw = cv.Width()
+			let ch = cv.Height()
+			let colorAlpha = color.a as I64
+			var penX = x
+			var pos: I64 = 0
+			let n = text.Len()
+			for pos < n {
+				let dec = Utf8NextCodepoint(text, pos)
+				let cp = dec.0
+				pos = dec.1
+				let gid = f.GlyphId(cp)
+				match RasterizeCached(tr, f, gid, size) {
+					.Some(bm) => {
+						if bm.width > 0 && bm.height > 0 && bm.coverage.Len() >= bm.width * bm.height {
+							let gx = penX + bm.left
+							let gy = baselineY - bm.top
+							if gx + bm.width > 0 && gx < cw && gy + bm.height > 0 && gy < ch {
+								var row: I64 = 0
+								for row < bm.height {
+									let py = gy + row
+									if py >= 0 && py < ch {
+										let rowBase = row * bm.width
+										var col: I64 = 0
+										for col < bm.width {
+											let cov = bm.coverage[rowBase + col] as I64
+											if cov > 0 {
+												let px = gx + col
+												if px >= 0 && px < cw {
+													let alpha = if colorAlpha >= 255 {
+														cov
+													} else if cov >= 255 {
+														colorAlpha
+													} else {
+														(colorAlpha * cov + 127) / 255
+													}
+													if alpha > 0 {
+														cv.BlendPixel(px, py, WithAlpha(color, alpha))
+													}
+												}
+											}
+											col += 1
+										}
+									}
+									row += 1
+								}
+							}
+						}
+						penX += bm.advancePx
+					}
+					.None => {}
+				}
+			}
+		}
+		.None => {
+			let scale = if size >= 16.0 { 2 } else { 1 }
+			cv.DrawAsciiText(x, y, text, scale, color)
+		}
+	}
+}
+
+fun MeasureChartTextWidth(tr: ^TextRenderer, size: F64, text: String) -> I64 {
+	if text.Len() == 0 { return 0 }
+	match tr.loaded {
+		.Some(f) => {
+			let dims = img.MeasureText(f, size, text)
+			dims.0
+		}
+		.None => {
+			let scale = if size >= 16.0 { 2 } else { 1 }
+			text.Len() * 6 * scale
+		}
+	}
+}
+
+fun DrawChartTextRight(cv: ^img.Canvas, tr: ^TextRenderer, rightX: I64, y: I64, size: F64, color: img.Color, text: String) {
+	let tw = MeasureChartTextWidth(tr, size, text)
+	DrawChartText(cv, tr, rightX - tw, y, size, color, text)
+}
+
+fun DrawChartTextCentered(cv: ^img.Canvas, tr: ^TextRenderer, centerX: I64, y: I64, size: F64, color: img.Color, text: String) {
+	let tw = MeasureChartTextWidth(tr, size, text)
+	DrawChartText(cv, tr, centerX - tw / 2, y, size, color, text)
+}
