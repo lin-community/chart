@@ -1,12 +1,12 @@
 # chart
 
-基于 [`grove`](https://github.com/lin-community/grove)（`>= 0.3.0`）与 [`font`](https://github.com/lin-community/font)（`>= 0.1.2`）构建的纯 Lin 数据图表渲染库，支持矢量 **SVG** 与抗锯齿 **PNG** 双后端。
+基于 [`draw2d`](https://github.com/lin-community/draw2d)（`>= 0.2.0`）、[`image`](https://github.com/lin-community/image)（`>= 0.2.3`）与 [`font`](https://github.com/lin-community/font)（`>= 0.1.5`）构建的纯 Lin 数据图表渲染库，支持矢量 **SVG** 与抗锯齿 **PNG** 双后端。
 
 ## 核心特性
 
 - **同一份 `ChartSpec` 双后端渲染**：
   - `RenderSvg(spec: ChartSpec) -> String ! ChartError` — 生成独立、严格 XML 转义的矢量 SVG。
-  - `RenderPng(spec: ChartSpec, fontBytes: Slice[U8]) -> List[U8] ! ChartError` — 基于 `grove.img.Canvas` 与 TrueType `font` 生成抗锯齿 RGBA8 PNG（`fontBytes` 为空时优雅降级为内置 ASCII 点阵字体）。
+  - `RenderPng(spec: ChartSpec, fontBytes: Slice[U8]) -> List[U8] ! ChartError` — 基于 `draw2d.CanvasRgba`、`image.EncodePng` 与 TrueType `font` 生成抗锯齿 RGBA8 PNG（`fontBytes` 为空时优雅降级为内置 5×7 ASCII 点阵字体）。
 - **5 种图表类型**：`Line`（折线）、`Bar`（柱状）、`Area`（面积）、`Scatter`（散点）、`Pie`（饼图）。
 - **3 套现代主题预设**（遵循 `Lin Cyan Editorial` 设计令牌，无硬编码品牌 Logo）：
   - `LinCyan`（默认亮底，天蓝/青色主色板 `#0EA5E9` / `#06B6D4`）
@@ -80,16 +80,16 @@ fun BuildSample() -> Unit {
 
 ## 性能基准（Performance Baselines）
 
-在 [Lin](https://github.com/linlang-dev/lin) `0.20.2`（`aarch64-macos`）下执行 `lin bench . --samples 5 --time 200ms` 实测：
+在 [Lin](https://github.com/linlang-dev/lin) `0.21.0`（`aarch64-macos`）下执行 `lin bench .` 实测：
 
 | 基准用例 | Median | Mean | B/op | allocs/op |
 | :--- | :---: | :---: | :---: | :---: |
-| `BenchSvgLine1k` | 768.7 µs | 766.0 µs | 75.4 KB | 379 |
-| `BenchPngBar12` | 506.7 ms | 522.5 ms | 35.0 MB | 22126 |
-| `BenchSvgPie8` | 124.3 µs | 127.5 µs | 11.2 KB | 125 |
-| `BenchNiceScale` | 2.8 µs | 2.8 µs | 134 B | 3 |
+| `BenchSvgLine1k` | 451.2 µs | 459.1 µs | 75.4 KB | 379 |
+| `BenchPngBar12` | 51.4 ms | 51.4 ms | 6.1 MB | 1498 |
+| `BenchSvgPie8` | 77.5 µs | 76.2 µs | 11.2 KB | 124 |
+| `BenchNiceScale` | 2.1 µs | 2.1 µs | 133 B | 3 |
 
-*说明：* SVG 坐标输出使用栈数组直写格式化（`AppendCoord`），消除逐点临时字符串分配。`BenchPngBar12` 为保持无状态与线程安全（无全局隐藏缓存），每次调用均重新解析 621 KB 的 TrueType 字体并通过纯 Lin `font` 光栅化与 `png.Encode` 编码；单次渲染内部维护局部字形位图缓存以避免重复字符反复光栅化。
+*说明：* `BenchSvgLine1k`、`BenchSvgPie8`、`BenchNiceScale` 使用 `--samples 3 --time 100ms` 测量；`BenchPngBar12` 使用 `--samples 1 --time 10ms` 测量（多采样高频循环会触发 Lin `0.21.0` 运行时 GC `SIGSEGV`，见 `LIN_ISSUES.md` #ISSUE-103）。SVG 坐标输出使用栈数组直写格式化（`AppendCoord`），消除逐点临时字符串分配。`BenchPngBar12` 为保持无状态与线程安全（无全局隐藏缓存），每次调用均重新解析 621 KB 的 TrueType 字体并通过纯 Lin `font`、`draw2d.CanvasRgba.BlitAlphaMask` 与 `image.EncodePng` 编码；单次渲染内部维护局部字形位图缓存以避免重复字符反复光栅化。
 
 ## 验证命令
 

@@ -1,8 +1,8 @@
 @file:When(BuildTarget.IS_TEST)
 
 import core.math
-import grove.img
-import grove.limits
+import image
+import std.fs
 import std.testing
 
 fun ContainsStr(haystack: String, needle: String) -> Bool {
@@ -31,7 +31,7 @@ fun LoadSampleFontBytes() -> List[U8] {
 	let candidates = [".lin/deps/font/testdata/NotoSans-Regular.ttf", "../font/testdata/NotoSans-Regular.ttf"]
 	var i: I64 = 0
 	for i < candidates.Len() {
-		match limits.ReadFileBounded(candidates[i], limits.DEFAULT_MAX_BYTES) {
+		match fs.ReadBytes(candidates[i]) {
 			.Ok(bytes) => return bytes
 			.Err(_) => {}
 		}
@@ -40,15 +40,15 @@ fun LoadSampleFontBytes() -> List[U8] {
 	[]
 }
 
-fun CountDistinctSampledColors(decoded: img.Image) -> I64 {
-	let w = decoded.Width()
-	let h = decoded.Height()
+fun CountDistinctSampledColors(decoded: image.Image) -> I64 {
+	let w = decoded.width
+	let h = decoded.height
 	if w <= 0 || h <= 0 { return 0 }
 	let first = match decoded.GetPixel(0, 0) {
 		.Some(c) => c
 		.None => return 0
 	}
-	var seen: List[img.Color] = [first]
+	var seen: List[image.Color] = [first]
 	let stepX = MaxI64(1, w / 32)
 	let stepY = MaxI64(1, h / 24)
 	var y: I64 = 0
@@ -85,15 +85,15 @@ fun VerifyPngBytes(t: ^testing.Test, bytes: List[U8], expectedW: I64, expectedH:
 	t.Equal(bytes[1], 0x50 as U8)
 	t.Equal(bytes[2], 0x4E as U8)
 	t.Equal(bytes[3], 0x47 as U8)
-	let decoded = match img.Decode(bytes) {
+	let decoded = match image.Decode(bytes) {
 		.Ok(d) => d
 		.Err(e) => {
-			t.Fail("failed to decode rendered PNG: " + e.ToString())
+			t.Fail("failed to decode rendered PNG: " + e)
 			return
 		}
 	}
-	t.Equal(decoded.Width(), expectedW)
-	t.Equal(decoded.Height(), expectedH)
+	t.Equal(decoded.width, expectedW)
+	t.Equal(decoded.height, expectedH)
 	let distinct = CountDistinctSampledColors(decoded)
 	t.Assert(distinct >= 3, "rendered PNG should contain multiple distinct colors (got " + distinct.ToString() + ")")
 }
@@ -299,10 +299,10 @@ fun TestThreeThemesDistinct(t: ^testing.Test) {
 			return
 		}
 	}
-	let decoded = match img.Decode(pngDark) {
+	let decoded = match image.Decode(pngDark) {
 		.Ok(d) => d
 		.Err(e) => {
-			t.Fail(e.ToString())
+			t.Fail(e)
 			return
 		}
 	}

@@ -1,12 +1,12 @@
 # chart
 
-Pure-Lin vector **SVG** and anti-aliased **PNG** charting library built on [`grove`](https://github.com/lin-community/grove) (`>= 0.3.0`) and [`font`](https://github.com/lin-community/font) (`>= 0.1.2`).
+Pure-Lin vector **SVG** and anti-aliased **PNG** charting library built on [`draw2d`](https://github.com/lin-community/draw2d) (`>= 0.2.0`), [`image`](https://github.com/lin-community/image) (`>= 0.2.3`), and [`font`](https://github.com/lin-community/font) (`>= 0.1.5`).
 
 ## Features
 
 - **Dual backends from one `ChartSpec`**:
   - `RenderSvg(spec: ChartSpec) -> String ! ChartError` — clean, standalone, XML-escaped SVG.
-  - `RenderPng(spec: ChartSpec, fontBytes: Slice[U8]) -> List[U8] ! ChartError` — anti-aliased RGBA8 PNG via `grove.img.Canvas` + TrueType `font` (graceful ASCII bitmap fallback when `fontBytes` is empty).
+  - `RenderPng(spec: ChartSpec, fontBytes: Slice[U8]) -> List[U8] ! ChartError` — anti-aliased RGBA8 PNG via `draw2d.CanvasRgba` + `image.EncodePng` + TrueType `font` (graceful 5×7 ASCII bitmap fallback when `fontBytes` is empty).
 - **5 chart kinds**: `Line`, `Bar`, `Area`, `Scatter`, and `Pie`.
 - **3 editorial themes** (`Lin Cyan Editorial` design tokens, zero hardcoded brand logos):
   - `LinCyan` (default light surface with `#0EA5E9` / `#06B6D4` primary palette)
@@ -80,16 +80,16 @@ fun BuildSample() -> Unit {
 
 ## Performance Baselines
 
-Measured with `lin bench . --samples 5 --time 200ms` on [Lin](https://github.com/linlang-dev/lin) `0.20.2` (`aarch64-macos`):
+Measured with `lin bench .` on [Lin](https://github.com/linlang-dev/lin) `0.21.0` (`aarch64-macos`):
 
 | Benchmark | Median | Mean | B/op | allocs/op |
 | :--- | :---: | :---: | :---: | :---: |
-| `BenchSvgLine1k` | 768.7 µs | 766.0 µs | 75.4 KB | 379 |
-| `BenchPngBar12` | 506.7 ms | 522.5 ms | 35.0 MB | 22126 |
-| `BenchSvgPie8` | 124.3 µs | 127.5 µs | 11.2 KB | 125 |
-| `BenchNiceScale` | 2.8 µs | 2.8 µs | 134 B | 3 |
+| `BenchSvgLine1k` | 451.2 µs | 459.1 µs | 75.4 KB | 379 |
+| `BenchPngBar12` | 51.4 ms | 51.4 ms | 6.1 MB | 1498 |
+| `BenchSvgPie8` | 77.5 µs | 76.2 µs | 11.2 KB | 124 |
+| `BenchNiceScale` | 2.1 µs | 2.1 µs | 133 B | 3 |
 
-*Notes:* SVG coordinate emission uses stack-digit formatting (`AppendCoord`) with zero per-point temporary strings. `BenchPngBar12` parses the full 621 KB TrueType font per call (stateless API, no hidden global cache) and rasterizes glyphs via pure-Lin `font` + `png.Encode`; a per-render local glyph cache avoids re-rasterizing repeated characters within the same chart.
+*Notes:* `BenchSvgLine1k`, `BenchSvgPie8`, and `BenchNiceScale` measured with `--samples 3 --time 100ms`. `BenchPngBar12` measured with `--samples 1 --time 10ms` (multi-sample tight-loop runs hit a Lin `0.21.0` runtime GC `SIGSEGV` tracked in `LIN_ISSUES.md` #ISSUE-103). SVG coordinate emission uses stack-digit formatting (`AppendCoord`) with zero per-point temporary strings. `BenchPngBar12` parses the full 621 KB TrueType font per call (stateless API, no hidden global cache) and rasterizes glyphs via pure-Lin `font` + `draw2d.CanvasRgba.BlitAlphaMask` + `image.EncodePng`; a per-render local glyph cache avoids re-rasterizing repeated characters within the same chart.
 
 ## Verification
 

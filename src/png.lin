@@ -1,9 +1,11 @@
-//! Anti-aliased PNG raster backend for `chart`, built on `grove.img.Canvas` and `font`.
+//! Anti-aliased PNG raster backend for `chart`, built on `draw2d.CanvasRgba`, `image.EncodePng`, and `font`.
 
 import core.math
-import grove.img
+import draw2d
+import font
+import image
 
-fun DrawRoundedCardBorder(cv: ^img.Canvas, x: I64, y: I64, w: I64, h: I64, r: I64, bg: img.Color, surface: img.Color, border: img.Color) {
+fun DrawRoundedCardBorder(var cv: draw2d.CanvasRgba, x: I64, y: I64, w: I64, h: I64, r: I64, bg: U32, surface: U32, border: U32) {
 	// Fill interior surface once (single pass) then draw a crisp 1px rounded card outline.
 	if w > 2 && h > 2 {
 		let clampedR = ClampI64(r, 0, MinI64(w, h) / 2)
@@ -44,7 +46,7 @@ fun DrawRoundedCardBorder(cv: ^img.Canvas, x: I64, y: I64, w: I64, h: I64, r: I6
 	}
 }
 
-fun DrawDashedHLine(cv: ^img.Canvas, x0: I64, x1: I64, y: I64, dash: I64, gap: I64, color: img.Color) {
+fun DrawDashedHLine(var cv: draw2d.CanvasRgba, x0: I64, x1: I64, y: I64, dash: I64, gap: I64, color: U32) {
 	var x = x0
 	let step = MaxI64(1, dash + gap)
 	for x <= x1 {
@@ -54,20 +56,15 @@ fun DrawDashedHLine(cv: ^img.Canvas, x0: I64, x1: I64, y: I64, dash: I64, gap: I
 	}
 }
 
-fun DrawThickLineAA(cv: ^img.Canvas, x0: F64, y0: F64, x1: F64, y1: F64, color: img.Color) {
+fun DrawThickLineAA(var cv: draw2d.CanvasRgba, x0: F64, y0: F64, x1: F64, y1: F64, color: U32) {
 	let dx = x1 - x0
 	let dy = y1 - y0
 	let len = math.Sqrt(dx * dx + dy * dy)
 	if !IsFinite(len) || len < 0.001 {
-		cv.DrawCircleAA(x0, y0, 1.0, color)
+		cv.FillCircleAA(x0, y0, 1.0, color)
 		return
 	}
-	let nx = -dy / len * 0.65
-	let ny = dx / len * 0.65
-	let soft = WithAlpha(color, color.a as I64 * 170 / 255)
-	cv.DrawLineAA(x0 - nx, y0 - ny, x1 - nx, y1 - ny, soft)
-	cv.DrawLineAA(x0 + nx, y0 + ny, x1 + nx, y1 + ny, soft)
-	cv.DrawLineAA(x0, y0, x1, y1, color)
+	cv.DrawLineAA(x0, y0, x1, y1, 2.0, color)
 }
 
 fun CornerOk(dxEdge: I64, dyEdge: I64, r: I64) -> Bool {
@@ -78,7 +75,7 @@ fun CornerOk(dxEdge: I64, dyEdge: I64, r: I64) -> Bool {
 }
 
 /// Fills a vertical bar with rounded top corners (or bottom corners for negative bars), flat on baseline.
-fun FillRoundedTopBar(cv: ^img.Canvas, x: I64, baseY: I64, w: I64, valY: I64, radius: I64, color: img.Color, clipX0: I64, clipY0: I64, clipX1: I64, clipY1: I64) {
+fun FillRoundedTopBar(var cv: draw2d.CanvasRgba, x: I64, baseY: I64, w: I64, valY: I64, radius: I64, color: U32, clipX0: I64, clipY0: I64, clipX1: I64, clipY1: I64) {
 	if w <= 0 { return }
 	let isPositive = valY <= baseY
 	let top = if isPositive { valY } else { baseY }
@@ -127,7 +124,7 @@ fun FillRoundedTopBar(cv: ^img.Canvas, x: I64, baseY: I64, w: I64, valY: I64, ra
 }
 
 /// Fills a vertical translucent gradient between segment `(x0, y0) -> (x1, y1)` and `baseY`.
-fun FillAreaSegmentGradient(cv: ^img.Canvas, x0: F64, y0: F64, x1: F64, y1: F64, baseY: F64, color: img.Color, maxAlpha: I64, plotY0: I64, plotY1: I64, plotX0: I64, plotX1: I64) {
+fun FillAreaSegmentGradient(var cv: draw2d.CanvasRgba, x0: F64, y0: F64, x1: F64, y1: F64, baseY: F64, color: U32, maxAlpha: I64, plotY0: I64, plotY1: I64, plotX0: I64, plotX1: I64) {
 	let dx = x1 - x0
 	if math.Abs(dx) < 0.001 { return }
 	let sx = MaxI64(plotX0, RoundToI64(math.Min(x0, x1)))
@@ -153,17 +150,17 @@ fun FillAreaSegmentGradient(cv: ^img.Canvas, x0: F64, y0: F64, x1: F64, y1: F64,
 	}
 }
 
-fun DrawPngHeader(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout) {
-	DrawRoundedCardBorder(cv, layout.cardX, layout.cardY, layout.cardW, layout.cardH, 10, tokens.bg, tokens.surface, tokens.border)
+fun DrawPngHeader(var cv: draw2d.CanvasRgba, tr: ^TextRenderer, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout) {
+	DrawRoundedCardBorder(var cv, layout.cardX, layout.cardY, layout.cardW, layout.cardH, 10, tokens.bg, tokens.surface, tokens.border)
 	if layout.hasTitle {
-		DrawChartText(cv, tr, layout.cardX + 24, layout.titleY - 14, 18.0, tokens.text, spec.title)
+		DrawChartText(var cv, tr, layout.cardX + 24, layout.titleY - 14, 18.0, tokens.text, spec.title)
 	}
 	if layout.hasSubtitle {
-		DrawChartText(cv, tr, layout.cardX + 24, layout.subtitleY - 9, 12.0, tokens.muted, spec.subtitle)
+		DrawChartText(var cv, tr, layout.cardX + 24, layout.subtitleY - 9, 12.0, tokens.muted, spec.subtitle)
 	}
 }
 
-fun DrawPngTopLegend(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout) {
+fun DrawPngTopLegend(var cv: draw2d.CanvasRgba, tr: ^TextRenderer, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout) {
 	if !layout.hasLegend { return }
 	var curX = layout.cardX + 24
 	var curY = layout.legendY
@@ -179,35 +176,35 @@ fun DrawPngTopLegend(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, tokens
 			curY += 20
 		}
 		cv.FillRoundedRect(curX, curY - 9, 12, 12, 3, col)
-		DrawChartText(cv, tr, curX + 18, curY - 9, 12.0, tokens.muted, label)
+		DrawChartText(var cv, tr, curX + 18, curY - 9, 12.0, tokens.muted, label)
 		curX += itemW
 		i += 1
 	}
 }
 
-fun DrawPngGridAndAxes(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout, yScale: NiceScaleResult) {
+fun DrawPngGridAndAxes(var cv: draw2d.CanvasRgba, tr: ^TextRenderer, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout, yScale: NiceScaleResult) {
 	var i: I64 = 0
 	for i < yScale.ticks.Len() {
 		let tick = yScale.ticks[i]
 		let py = RoundToI64(MapYToSvg(tick, yScale, layout))
 		if spec.showGrid && i > 0 {
-			DrawDashedHLine(cv, layout.plotX, layout.plotX + layout.plotW, py, 4, 4, tokens.grid)
+			DrawDashedHLine(var cv, layout.plotX, layout.plotX + layout.plotW, py, 4, 4, tokens.grid)
 		}
-		DrawChartTextRight(cv, tr, layout.plotX - 10, py - 6, 11.0, tokens.muted, FormatTick(tick, yScale.step))
+		DrawChartTextRight(var cv, tr, layout.plotX - 10, py - 6, 11.0, tokens.muted, FormatTick(tick, yScale.step))
 		i += 1
 	}
 	let baseY = layout.plotY + layout.plotH
 	cv.DrawLine(layout.plotX, baseY, layout.plotX + layout.plotW, baseY, tokens.axis)
 	if layout.hasXLabel {
-		DrawChartTextCentered(cv, tr, layout.plotX + layout.plotW / 2, layout.xLabelY - 10, 12.0, tokens.muted, spec.xLabel)
+		DrawChartTextCentered(var cv, tr, layout.plotX + layout.plotW / 2, layout.xLabelY - 10, 12.0, tokens.muted, spec.xLabel)
 	}
 	if layout.hasYLabel {
 		// Draw horizontal compact Y-axis label above top-left tick zone so upright glyphs stay legible.
-		DrawChartText(cv, tr, layout.cardX + 18, layout.plotY - 18, 11.0, tokens.muted, spec.yLabel)
+		DrawChartText(var cv, tr, layout.cardX + 18, layout.plotY - 18, 11.0, tokens.muted, spec.yLabel)
 	}
 }
 
-fun DrawPngCategoryTicks(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout, count: I64, centered: Bool) {
+fun DrawPngCategoryTicks(var cv: draw2d.CanvasRgba, tr: ^TextRenderer, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout, count: I64, centered: Bool) {
 	if count <= 0 { return }
 	var maxLabelPx: I64 = 20
 	let sampleCap = MinI64(count, 64)
@@ -230,13 +227,13 @@ fun DrawPngCategoryTicks(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, to
 			} else {
 				RoundToI64(layout.plotX as F64 + i as F64 * layout.plotW as F64 / (count - 1) as F64)
 			}
-			DrawChartTextCentered(cv, tr, tx, layout.xTickY - 10, 11.0, tokens.muted, CategoryLabelAt(spec, i))
+			DrawChartTextCentered(var cv, tr, tx, layout.xTickY - 10, 11.0, tokens.muted, CategoryLabelAt(spec, i))
 		}
 		i += 1
 	}
 }
 
-fun DrawPngLineOrArea(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout, yScale: NiceScaleResult, fillArea: Bool) {
+fun DrawPngLineOrArea(var cv: draw2d.CanvasRgba, tr: ^TextRenderer, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout, yScale: NiceScaleResult, fillArea: Bool) {
 	let maxPts = MaxSeriesLen(spec)
 	let drawMarkers = maxPts <= 48
 	let zeroY = ClampF64(MapYToSvg(0.0, yScale, layout), layout.plotY as F64, (layout.plotY + layout.plotH) as F64)
@@ -265,7 +262,7 @@ fun DrawPngLineOrArea(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, token
 					let x1 = layout.plotX as F64 + (j + 1) as F64 * layout.plotW as F64 / (maxPts - 1) as F64
 					let y0 = MapYToSvg(v0, yScale, layout)
 					let y1 = MapYToSvg(v1, yScale, layout)
-					FillAreaSegmentGradient(cv, x0, y0, x1, y1, zeroY, col, maxAlpha, plotY0, plotY1, plotX0, plotX1)
+					FillAreaSegmentGradient(var cv, x0, y0, x1, y1, zeroY, col, maxAlpha, plotY0, plotY1, plotX0, plotX1)
 				}
 				j += 1
 			}
@@ -286,7 +283,7 @@ fun DrawPngLineOrArea(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, token
 			let px = if maxPts <= 1 { layout.plotX as F64 + layout.plotW as F64 * 0.5 } else { layout.plotX as F64 + k as F64 * layout.plotW as F64 / (maxPts - 1) as F64 }
 			let py = MapYToSvg(v, yScale, layout)
 			if hasPrev {
-				DrawThickLineAA(cv, prevX, prevY, px, py, col)
+				DrawThickLineAA(var cv, prevX, prevY, px, py, col)
 			}
 			prevX = px
 			prevY = py
@@ -301,18 +298,18 @@ fun DrawPngLineOrArea(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, token
 				if IsFinite(v) {
 					let px = if maxPts <= 1 { layout.plotX as F64 + layout.plotW as F64 * 0.5 } else { layout.plotX as F64 + m as F64 * layout.plotW as F64 / (maxPts - 1) as F64 }
 					let py = MapYToSvg(v, yScale, layout)
-					cv.DrawCircleAA(px, py, 4.5, tokens.surface)
-					cv.DrawCircleAA(px, py, 3.2, col)
+					cv.FillCircleAA(px, py, 4.5, tokens.surface)
+					cv.FillCircleAA(px, py, 3.2, col)
 				}
 				m += 1
 			}
 		}
 		si += 1
 	}
-	DrawPngCategoryTicks(cv, tr, spec, tokens, layout, maxPts, false)
+	DrawPngCategoryTicks(var cv, tr, spec, tokens, layout, maxPts, false)
 }
 
-fun DrawPngBars(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout, yScale: NiceScaleResult) {
+fun DrawPngBars(var cv: draw2d.CanvasRgba, tr: ^TextRenderer, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout, yScale: NiceScaleResult) {
 	let catCount = MaxSeriesLen(spec)
 	let seriesCount = spec.series.Len()
 	if catCount <= 0 || seriesCount <= 0 { return }
@@ -337,22 +334,22 @@ fun DrawPngBars(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, tokens: The
 					let bw = MaxI64(1, RoundToI64(barW))
 					let valY = RoundToI64(MapYToSvg(v, yScale, layout))
 					let col = ResolveSeriesColor(tokens, s, si)
-					FillRoundedTopBar(cv, bx, zeroY, bw, valY, 4, col, layout.plotX, layout.plotY, layout.plotX + layout.plotW, layout.plotY + layout.plotH)
+					FillRoundedTopBar(var cv, bx, zeroY, bw, valY, 4, col, layout.plotX, layout.plotY, layout.plotX + layout.plotW, layout.plotY + layout.plotH)
 				}
 			}
 			si += 1
 		}
 		ci += 1
 	}
-	DrawPngCategoryTicks(cv, tr, spec, tokens, layout, catCount, true)
+	DrawPngCategoryTicks(var cv, tr, spec, tokens, layout, catCount, true)
 }
 
-fun DrawPngScatter(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout, yScale: NiceScaleResult, xScale: NiceScaleResult) {
+fun DrawPngScatter(var cv: draw2d.CanvasRgba, tr: ^TextRenderer, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout, yScale: NiceScaleResult, xScale: NiceScaleResult) {
 	var ti: I64 = 0
 	for ti < xScale.ticks.Len() {
 		let tick = xScale.ticks[ti]
 		let px = RoundToI64(MapXToSvg(tick, xScale, layout))
-		DrawChartTextCentered(cv, tr, px, layout.xTickY - 10, 11.0, tokens.muted, FormatTick(tick, xScale.step))
+		DrawChartTextCentered(var cv, tr, px, layout.xTickY - 10, 11.0, tokens.muted, FormatTick(tick, xScale.step))
 		ti += 1
 	}
 	var si: I64 = 0
@@ -367,8 +364,8 @@ fun DrawPngScatter(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, tokens: 
 			if IsFinite(x) && IsFinite(y) {
 				let px = MapXToSvg(x, xScale, layout)
 				let py = MapYToSvg(y, yScale, layout)
-				cv.DrawCircleAA(px, py, 5.2, tokens.surface)
-				cv.DrawCircleAA(px, py, 4.2, col)
+				cv.FillCircleAA(px, py, 5.2, tokens.surface)
+				cv.FillCircleAA(px, py, 4.2, col)
 			}
 			j += 1
 		}
@@ -379,10 +376,10 @@ fun DrawPngScatter(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, tokens: 
 struct PieSlice {
 	startAngle: F64
 	endAngle: F64
-	color: img.Color
+	color: U32
 }
 
-fun DrawPngPie(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout) {
+fun DrawPngPie(var cv: draw2d.CanvasRgba, tr: ^TextRenderer, spec: ChartSpec, tokens: ThemeTokens, layout: ChartLayout) {
 	let s = spec.series[0]
 	let total = ComputePieTotal(s)
 	let showSideLegend = layout.hasLegend && layout.cardW >= 360
@@ -417,7 +414,7 @@ fun DrawPngPie(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, tokens: Them
 			}
 			py += 1
 		}
-		DrawChartTextCentered(cv, tr, RoundToI64(cx), RoundToI64(cy) - 6, 13.0, tokens.muted, "No positive data")
+		DrawChartTextCentered(var cv, tr, RoundToI64(cx), RoundToI64(cy) - 6, 13.0, tokens.muted, "No positive data")
 		return
 	}
 
@@ -485,7 +482,7 @@ fun DrawPngPie(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, tokens: Them
 			let ang = slices[di].startAngle - math.HALF_PI
 			let ex = cx + r * math.Cos(ang)
 			let ey = cy + r * math.Sin(ang)
-			DrawThickLineAA(cv, cx, cy, ex, ey, tokens.surface)
+			DrawThickLineAA(var cv, cx, cy, ex, ey, tokens.surface)
 			di += 1
 		}
 	}
@@ -503,17 +500,36 @@ fun DrawPngPie(cv: ^img.Canvas, tr: ^TextRenderer, spec: ChartSpec, tokens: Them
 			let ry = RoundToI64(startY + li as F64 * rowH)
 			cv.FillRoundedRect(legX, ry - 9, 12, 12, 3, PaletteColorAt(tokens, li))
 			let itemLabel = CategoryLabelAt(spec, li) + "  " + FormatPercent(ratio)
-			DrawChartText(cv, tr, legX + 20, ry - 9, 12.0, tokens.text, itemLabel)
+			DrawChartText(var cv, tr, legX + 20, ry - 9, 12.0, tokens.text, itemLabel)
 			li += 1
 		}
 	}
 }
 
-/// Renders `spec` into PNG-encoded RGBA8 bytes using `grove.img.Canvas` and `font`.
+fun CanvasToImage(cv: draw2d.CanvasRgba) -> image.Image ! ChartError {
+	let src = cv.Pixels()
+	let count = src.Len()
+	let bytes: List[U8] = List[U8].WithCapacity(count * 4)
+	var i: I64 = 0
+	for i < count {
+		let px = src[i]
+		bytes.Push(draw2d.RgbaToR(px))
+		bytes.Push(draw2d.RgbaToG(px))
+		bytes.Push(draw2d.RgbaToB(px))
+		bytes.Push(draw2d.RgbaToA(px))
+		i += 1
+	}
+	match image.Image.FromPixels(cv.Width(), cv.Height(), bytes) {
+		.Ok(im) => .Ok(im)
+		.Err(e) => .Err(ChartError.New(.RenderFailed, "chart: finalize image failed: " + e))
+	}
+}
+
+/// Renders `spec` into PNG-encoded RGBA8 bytes using `draw2d.CanvasRgba`, `image.EncodePng`, and `font`.
 ///
 /// When `fontBytes` is non-empty, it is parsed as a TrueType font for anti-aliased
 /// CJK/ASCII text rendering. Passing an empty slice falls back gracefully to the built-in
-/// bitmap ASCII font.
+/// 5x7 ASCII bitmap font.
 pub fun RenderPng(spec: ChartSpec, fontBytes: Slice[U8]) -> List[U8] ! ChartError {
 	try ValidateSpec(spec)
 	let tokens = GetThemeTokens(spec.theme)
@@ -521,7 +537,7 @@ pub fun RenderPng(spec: ChartSpec, fontBytes: Slice[U8]) -> List[U8] ! ChartErro
 	if fontBytes.Len() > 0 {
 		let fb = List[U8].WithCapacity(fontBytes.Len())
 		fb.AppendSlice(fontBytes)
-		match img.LoadFontBytes(fb) {
+		match font.Font.Parse(fb, font.FontOptions{}) {
 			.Ok(f) => {
 				tr.hasFont = true
 				tr.loaded = .Some(f)
@@ -534,44 +550,38 @@ pub fun RenderPng(spec: ChartSpec, fontBytes: Slice[U8]) -> List[U8] ! ChartErro
 	let yBounds = ComputeYBounds(spec)
 	let yScale = NiceScale(yBounds.0, yBounds.1, 6)
 	let layout = ComputeLayout(spec, yScale.ticks, yScale.step)
-	let cv = box (match img.Canvas.New(spec.width, spec.height, tokens.bg) {
-		.Ok(c) => c
-		.Err(e) => return .Err(ChartError.New(.RenderFailed, "chart: canvas alloc failed: " + e.ToString()))
-	})
-	DrawPngHeader(cv, tr, spec, tokens, layout)
+	var cv = draw2d.CanvasRgba.NewFilled(spec.width, spec.height, tokens.bg)
+	DrawPngHeader(var cv, tr, spec, tokens, layout)
 	match spec.kind {
 		.Pie => {
-			DrawPngPie(cv, tr, spec, tokens, layout)
+			DrawPngPie(var cv, tr, spec, tokens, layout)
 		}
 		.Line => {
-			DrawPngTopLegend(cv, tr, spec, tokens, layout)
-			DrawPngGridAndAxes(cv, tr, spec, tokens, layout, yScale)
-			DrawPngLineOrArea(cv, tr, spec, tokens, layout, yScale, false)
+			DrawPngTopLegend(var cv, tr, spec, tokens, layout)
+			DrawPngGridAndAxes(var cv, tr, spec, tokens, layout, yScale)
+			DrawPngLineOrArea(var cv, tr, spec, tokens, layout, yScale, false)
 		}
 		.Area => {
-			DrawPngTopLegend(cv, tr, spec, tokens, layout)
-			DrawPngGridAndAxes(cv, tr, spec, tokens, layout, yScale)
-			DrawPngLineOrArea(cv, tr, spec, tokens, layout, yScale, true)
+			DrawPngTopLegend(var cv, tr, spec, tokens, layout)
+			DrawPngGridAndAxes(var cv, tr, spec, tokens, layout, yScale)
+			DrawPngLineOrArea(var cv, tr, spec, tokens, layout, yScale, true)
 		}
 		.Bar => {
-			DrawPngTopLegend(cv, tr, spec, tokens, layout)
-			DrawPngGridAndAxes(cv, tr, spec, tokens, layout, yScale)
-			DrawPngBars(cv, tr, spec, tokens, layout, yScale)
+			DrawPngTopLegend(var cv, tr, spec, tokens, layout)
+			DrawPngGridAndAxes(var cv, tr, spec, tokens, layout, yScale)
+			DrawPngBars(var cv, tr, spec, tokens, layout, yScale)
 		}
 		.Scatter => {
 			let xBounds = ComputeXBounds(spec)
 			let xScale = NiceScale(xBounds.0, xBounds.1, 6)
-			DrawPngTopLegend(cv, tr, spec, tokens, layout)
-			DrawPngGridAndAxes(cv, tr, spec, tokens, layout, yScale)
-			DrawPngScatter(cv, tr, spec, tokens, layout, yScale, xScale)
+			DrawPngTopLegend(var cv, tr, spec, tokens, layout)
+			DrawPngGridAndAxes(var cv, tr, spec, tokens, layout, yScale)
+			DrawPngScatter(var cv, tr, spec, tokens, layout, yScale, xScale)
 		}
 	}
-	let outImg = match cv.ToImage() {
-		.Ok(i) => i
-		.Err(e) => return .Err(ChartError.New(.RenderFailed, "chart: finalize image failed: " + e.ToString()))
-	}
-	match outImg.Encode(.Png) {
+	let outImg = try CanvasToImage(cv)
+	match image.EncodePng(outImg) {
 		.Ok(bytes) => .Ok(bytes)
-		.Err(e) => .Err(ChartError.New(.RenderFailed, "chart: PNG encode failed: " + e.ToString()))
+		.Err(e) => .Err(ChartError.New(.RenderFailed, "chart: PNG encode failed: " + e))
 	}
 }

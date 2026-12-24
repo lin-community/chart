@@ -1,6 +1,6 @@
 //! Public configuration types, themes, and palette tokens for `chart`.
 
-import grove.img
+import draw2d
 
 /// Built-in visual themes matching the `Lin Cyan Editorial` design tokens.
 pub enum ChartTheme {
@@ -90,26 +90,26 @@ struct ThemeTokens {
 	axisHex: String
 	textHex: String
 	mutedHex: String
-	bg: img.Color
-	surface: img.Color
-	border: img.Color
-	grid: img.Color
-	axis: img.Color
-	text: img.Color
-	muted: img.Color
+	bg: U32
+	surface: U32
+	border: U32
+	grid: U32
+	axis: U32
+	text: U32
+	muted: U32
 	paletteHex: List[String]
-	palette: List[img.Color]
+	palette: List[U32]
 }
 
-fun RgbColor(r: I64, g: I64, b: I64) -> img.Color {
-	img.Color.Rgb(r as U8, g as U8, b as U8)
+fun RgbColor(r: I64, g: I64, b: I64) -> U32 {
+	draw2d.Rgb(r, g, b)
 }
 
-fun RgbaColor(r: I64, g: I64, b: I64, a: I64) -> img.Color {
-	img.Color.Rgba(r as U8, g as U8, b as U8, a as U8)
+fun RgbaColor(r: I64, g: I64, b: I64, a: I64) -> U32 {
+	draw2d.Rgba(r, g, b, a)
 }
 
-fun WithAlpha(c: img.Color, a: I64) -> img.Color {
+fun WithAlpha(c: U32, a: I64) -> U32 {
 	let clamped = if a < 0 {
 		0
 	} else if a > 255 {
@@ -117,7 +117,7 @@ fun WithAlpha(c: img.Color, a: I64) -> img.Color {
 	} else {
 		a
 	}
-	img.Color.Rgba(c.r, c.g, c.b, clamped as U8)
+	draw2d.Rgba(draw2d.RgbaToR(c) as I64, draw2d.RgbaToG(c) as I64, draw2d.RgbaToB(c) as I64, clamped)
 }
 
 fun GetThemeTokens(theme: ChartTheme) -> ThemeTokens {
@@ -182,18 +182,53 @@ fun GetThemeTokens(theme: ChartTheme) -> ThemeTokens {
 	}
 }
 
+fun HexNibble(b: U8) -> I64 {
+	if b >= b'0' && b <= b'9' { return (b - b'0') as I64 }
+	if b >= b'a' && b <= b'f' { return (b - b'a') as I64 + 10 }
+	if b >= b'A' && b <= b'F' { return (b - b'A') as I64 + 10 }
+	-1
+}
+
+fun ParseHexColor(s: String) -> ?U32 {
+	let n = s.Len()
+	if n != 4 && n != 7 && n != 9 { return .None }
+	if s.ByteAt(0) != b'#' { return .None }
+	if n == 4 {
+		let r = HexNibble(s.ByteAt(1))
+		let g = HexNibble(s.ByteAt(2))
+		let b = HexNibble(s.ByteAt(3))
+		if r < 0 || g < 0 || b < 0 { return .None }
+		return .Some(draw2d.Rgb(r * 17, g * 17, b * 17))
+	}
+	let r0 = HexNibble(s.ByteAt(1))
+	let r1 = HexNibble(s.ByteAt(2))
+	let g0 = HexNibble(s.ByteAt(3))
+	let g1 = HexNibble(s.ByteAt(4))
+	let b0 = HexNibble(s.ByteAt(5))
+	let b1 = HexNibble(s.ByteAt(6))
+	if r0 < 0 || r1 < 0 || g0 < 0 || g1 < 0 || b0 < 0 || b1 < 0 { return .None }
+	let r = r0 * 16 + r1
+	let g = g0 * 16 + g1
+	let b = b0 * 16 + b1
+	if n == 7 { return .Some(draw2d.Rgb(r, g, b)) }
+	let a0 = HexNibble(s.ByteAt(7))
+	let a1 = HexNibble(s.ByteAt(8))
+	if a0 < 0 || a1 < 0 { return .None }
+	.Some(draw2d.Rgba(r, g, b, a0 * 16 + a1))
+}
+
 fun IsValidHexColor(s: String) -> Bool {
-	match img.Color.FromHex(s) {
-		.Ok(_) => true
-		.Err(_) => false
+	match ParseHexColor(s) {
+		.Some(_) => true
+		.None => false
 	}
 }
 
-fun ResolveSeriesColor(tokens: ThemeTokens, s: Series, index: I64) -> img.Color {
+fun ResolveSeriesColor(tokens: ThemeTokens, s: Series, index: I64) -> U32 {
 	if s.color.Len() > 0 {
-		match img.Color.FromHex(s.color) {
-			.Ok(c) => return c
-			.Err(_) => {}
+		match ParseHexColor(s.color) {
+			.Some(c) => return c
+			.None => {}
 		}
 	}
 	let n = tokens.palette.Len()
@@ -208,7 +243,7 @@ fun ResolveSeriesHex(tokens: ThemeTokens, s: Series, index: I64) -> String {
 	tokens.paletteHex[idx]
 }
 
-fun PaletteColorAt(tokens: ThemeTokens, index: I64) -> img.Color {
+fun PaletteColorAt(tokens: ThemeTokens, index: I64) -> U32 {
 	let n = tokens.palette.Len()
 	let idx = if index < 0 { 0 } else { index % n }
 	tokens.palette[idx]

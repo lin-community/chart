@@ -4,8 +4,8 @@
 //! so repeated characters within one chart (digits, axis labels, legends) are rasterized
 //! only once per `(glyphId, size)` pair while keeping renders 100% pure and thread-safe.
 
+import draw2d
 import font
-import grove.img
 
 struct CachedGlyph {
 	gid: U32
@@ -74,7 +74,7 @@ fun RasterizeCached(tr: ^TextRenderer, f: font.Font, gid: U32, size: F64) -> ?fo
 	}
 }
 
-fun DrawChartText(cv: ^img.Canvas, tr: ^TextRenderer, x: I64, y: I64, size: F64, color: img.Color, text: String) {
+fun DrawChartText(var cv: draw2d.CanvasRgba, tr: ^TextRenderer, x: I64, y: I64, size: F64, color: U32, text: String) {
 	if text.Len() == 0 { return }
 	match tr.loaded {
 		.Some(f) => {
@@ -82,9 +82,6 @@ fun DrawChartText(cv: ^img.Canvas, tr: ^TextRenderer, x: I64, y: I64, size: F64,
 			if upem <= 0 { return }
 			let scaleF = size / upem as F64
 			let baselineY = y + RoundToI64(f.Ascent() as F64 * scaleF)
-			let cw = cv.Width()
-			let ch = cv.Height()
-			let colorAlpha = color.a as I64
 			var penX = x
 			var pos: I64 = 0
 			let n = text.Len()
@@ -98,36 +95,7 @@ fun DrawChartText(cv: ^img.Canvas, tr: ^TextRenderer, x: I64, y: I64, size: F64,
 						if bm.width > 0 && bm.height > 0 && bm.coverage.Len() >= bm.width * bm.height {
 							let gx = penX + bm.left
 							let gy = baselineY - bm.top
-							if gx + bm.width > 0 && gx < cw && gy + bm.height > 0 && gy < ch {
-								var row: I64 = 0
-								for row < bm.height {
-									let py = gy + row
-									if py >= 0 && py < ch {
-										let rowBase = row * bm.width
-										var col: I64 = 0
-										for col < bm.width {
-											let cov = bm.coverage[rowBase + col] as I64
-											if cov > 0 {
-												let px = gx + col
-												if px >= 0 && px < cw {
-													let alpha = if colorAlpha >= 255 {
-														cov
-													} else if cov >= 255 {
-														colorAlpha
-													} else {
-														(colorAlpha * cov + 127) / 255
-													}
-													if alpha > 0 {
-														cv.BlendPixel(px, py, WithAlpha(color, alpha))
-													}
-												}
-											}
-											col += 1
-										}
-									}
-									row += 1
-								}
-							}
+							cv.BlitAlphaMask(gx, gy, bm.coverage.AsSlice(), bm.width, bm.height, color)
 						}
 						penX += bm.advancePx
 					}
@@ -137,31 +105,51 @@ fun DrawChartText(cv: ^img.Canvas, tr: ^TextRenderer, x: I64, y: I64, size: F64,
 		}
 		.None => {
 			let scale = if size >= 16.0 { 2 } else { 1 }
-			cv.DrawAsciiText(x, y, text, scale, color)
+			cv.DrawText(x, y, text, color, scale)
 		}
 	}
+}
+
+fun MeasureFontTextWidth(f: font.Font, size: F64, text: String) -> I64 {
+	if size != size || size <= 0.0 { return 0 }
+	let upem = f.UnitsPerEm()
+	if upem <= 0 { return 0 }
+	let scaleF = size / upem as F64
+	var width: I64 = 0
+	var pos: I64 = 0
+	let n = text.Len()
+	for pos < n {
+		let dec = Utf8NextCodepoint(text, pos)
+		let cp = dec.0
+		pos = dec.1
+		let gid = f.GlyphId(cp)
+		match f.GlyphMetricsOf(gid) {
+			.Ok(m) => {
+				width += RoundToI64(m.advanceWidth as F64 * scaleF)
+			}
+			.Err(_) => {}
+		}
+	}
+	width
 }
 
 fun MeasureChartTextWidth(tr: ^TextRenderer, size: F64, text: String) -> I64 {
 	if text.Len() == 0 { return 0 }
 	match tr.loaded {
-		.Some(f) => {
-			let dims = img.MeasureText(f, size, text)
-			dims.0
-		}
+		.Some(f) => MeasureFontTextWidth(f, size, text)
 		.None => {
 			let scale = if size >= 16.0 { 2 } else { 1 }
-			text.Len() * 6 * scale
+			draw2d.TextWidth(text, scale)
 		}
 	}
 }
 
-fun DrawChartTextRight(cv: ^img.Canvas, tr: ^TextRenderer, rightX: I64, y: I64, size: F64, color: img.Color, text: String) {
+fun DrawChartTextRight(var cv: draw2d.CanvasRgba, tr: ^TextRenderer, rightX: I64, y: I64, size: F64, color: U32, text: String) {
 	let tw = MeasureChartTextWidth(tr, size, text)
-	DrawChartText(cv, tr, rightX - tw, y, size, color, text)
+	DrawChartText(var cv, tr, rightX - tw, y, size, color, text)
 }
 
-fun DrawChartTextCentered(cv: ^img.Canvas, tr: ^TextRenderer, centerX: I64, y: I64, size: F64, color: img.Color, text: String) {
+fun DrawChartTextCentered(var cv: draw2d.CanvasRgba, tr: ^TextRenderer, centerX: I64, y: I64, size: F64, color: U32, text: String) {
 	let tw = MeasureChartTextWidth(tr, size, text)
-	DrawChartText(cv, tr, centerX - tw / 2, y, size, color, text)
+	DrawChartText(var cv, tr, centerX - tw / 2, y, size, color, text)
 }

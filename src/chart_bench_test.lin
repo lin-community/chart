@@ -1,7 +1,7 @@
 @file:When(BuildTarget.IS_TEST)
 
 import core.math
-import grove.limits
+import std.fs
 import std.testing
 
 fun MakeBenchSeries(count: I64, phase: F64) -> List[F64] {
@@ -47,7 +47,7 @@ fun BenchSvgLine1k(b: ^testing.Bench) {
 @Bench
 fun BenchPngBar12(b: ^testing.Bench) {
 	let emptyBytes: List[U8] = []
-	let fontBytes = match limits.ReadFileBounded(".lin/deps/font/testdata/NotoSans-Regular.ttf", limits.DEFAULT_MAX_BYTES) {
+	let fontBytes = match fs.ReadBytes(".lin/deps/font/testdata/NotoSans-Regular.ttf") {
 		.Ok(bytes) => bytes
 		.Err(_) => emptyBytes
 	}

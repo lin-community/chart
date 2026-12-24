@@ -19,7 +19,7 @@ Error types for the `chart` package.
 - `pub struct ChartError { pub kind: ChartErrorKind pub message: String }` — Structured error returned by fallible `chart` operations.
 - `pub fun ChartError.New(kind: ChartErrorKind, message: String) -> ChartError` — Constructs a new `ChartError` with the given `kind` and human-readable `message`.
 - `pub fun ChartError.ToString(self) -> String` — Formats this error as a diagnostic message.
-- `pub fun RenderPng(spec: ChartSpec, fontBytes: Slice[U8]) -> Result[List[U8],ChartError]` — Renders `spec` into PNG-encoded RGBA8 bytes using `grove.img.Canvas` and `font`.
+- `pub fun RenderPng(spec: ChartSpec, fontBytes: Slice[U8]) -> Result[List[U8],ChartError]` — Renders `spec` into PNG-encoded RGBA8 bytes using `draw2d.CanvasRgba`, `image.EncodePng`, and `font`.
 - `pub struct NiceScaleResult { pub min: F64 pub max: F64 pub step: F64 pub ticks: List[F64] }` — Output of `NiceScale`: rounded axis bounds, uniform step, and tick values.
 - `pub fun NiceScale(dataMin: F64, dataMax: F64, maxTicks: I64) -> NiceScaleResult` — Computes clean axis limits and evenly spaced tick values for `[dataMin, dataMax]`.
 - `pub fun ValidateSpec(spec: ChartSpec) -> Result[Unit,ChartError]` — Validates `spec` against `spec.limits` and checks series/data integrity before allocating.
